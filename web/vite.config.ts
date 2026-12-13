@@ -1,13 +1,15 @@
 import vue from '@vitejs/plugin-vue'
 import { defineConfig } from 'vite'
+import desktop from '../crates/desktop/tauri.conf.json' with { type: 'json' }
 
-// https://vite.dev/config/
+const devUrl = new URL(desktop.build.devUrl)
+
 export default defineConfig({
   plugins: [vue()],
   clearScreen: false,
   server: {
-    host: '127.0.0.1',
-    port: 5173,
+    host: devUrl.hostname,
+    port: Number(devUrl.port),
     strictPort: true,
   },
 })
