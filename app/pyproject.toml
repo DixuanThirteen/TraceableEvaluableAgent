@@ -1,0 +1,18 @@
+[project]
+name = "traceable-agent"
+version = "0.1.0"
+description = "Add your description here"
+authors = [
+    { name = "dixuan", email = "dixuan_li@qq.com" }
+]
+requires-python = ">=3.14"
+dependencies = [
+    "openai>=3.49.0",
+]
+
+[project.scripts]
+traceable-agent = "traceable_agent:main"
+
+[build-system]
+requires = ["uv_build>=0.13.7,<0.14.0"]
+build-backend = "uv_build"
