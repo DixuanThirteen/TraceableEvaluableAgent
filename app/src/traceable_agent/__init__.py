@@ -1,2 +1,1 @@
-def main() -> None:
-    print("Hello from traceable-agent!")
+"""Agent for read-only GitHub PR queries."""

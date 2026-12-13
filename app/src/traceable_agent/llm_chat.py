@@ -5,24 +5,24 @@ import sys
 from openai import APIConnectionError, APIStatusError, APITimeoutError, OpenAI
 
 
-def ask_model(prompt: str) -> str:
-    # 配置api key、url、model
+def model_config() -> tuple[str, str, str]:
     api_key = os.getenv("LLM_API_KEY")
     base_url = os.getenv("LLM_BASE_URL")
     model = os.getenv("LLM_MODEL")
 
-    # 缺失任意配置立即报错
     if not api_key or not base_url or not model:
         raise RuntimeError("请设置 LLM_API_KEY、LLM_BASE_URL 和 LLM_MODEL。")
+    return api_key, base_url, model
 
-    # 创建客户端，用with上下文管理
+
+def ask_model(prompt: str) -> str:
+    api_key, base_url, model = model_config()
     with OpenAI(
         api_key=api_key,
         base_url=base_url,
         timeout=45.0,
         max_retries=0,
     ) as client:
-        #发起对话请求
         completion = client.chat.completions.create(
             model=model,
             messages=[{"role": "user", "content": prompt}],
@@ -31,7 +31,6 @@ def ask_model(prompt: str) -> str:
             extra_body={"thinking": {"type": "enabled"}},
         )
 
-    # 拿到输出，若输出空，则none
     answer = completion.choices[0].message.content if completion.choices else None
     if not answer or not answer.strip():
         raise RuntimeError("模型没有返回可显示的文字。")

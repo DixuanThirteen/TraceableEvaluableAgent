@@ -1,5 +1,8 @@
-use std::{path::Path, process::Command}; //两个标准库，path（文件系统路径的借用引用） 和 command（创建子进程的构建器）
-use std::{io::Write, process::Stdio}; //
+use std::{
+    io::Write,
+    path::Path,                // 文件系统路径的借用引用
+    process::{Command, Stdio}, // Command 用于创建子进程
+};
 
 // 定义返回给前端的数据结构
 #[derive(serde::Serialize)]
@@ -70,10 +73,9 @@ async fn ask_llm(prompt: String) -> Result<LlmReply, String> {
         .map_err(|error| format!("模型后台任务失败：{error}"))?
 }
 
-
 fn main() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![get_app_info, ask_llm])   //注册前端可调用的命令
+        .invoke_handler(tauri::generate_handler![get_app_info, ask_llm]) //注册前端可调用的命令
         .run(tauri::generate_context!())
         .expect("启动桌面应用失败");
 }
