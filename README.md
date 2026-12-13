@@ -1,62 +1,61 @@
 # TraceableEvaluableAgent
 
-一个本地运行的研发效能 Agent 桌面应用。用户围绕选定的 GitHub 仓库提问，模型选择工具，本地程序检查并执行工具调用，返回带来源证据的结果，并保存可追溯、可评测的执行记录。
+命令行已支持查询单个 GitHub 公开仓库中一个 PR 的变更文件。模型选择工具并提取 PR 编号，Python 核对编号并注入会话绑定的仓库，Rust 工具通过 MCP stdio 返回 GitHub 文件列表及来源。执行记录保存在本地 SQLite。
 
-当前阶段：已完成基础开发环境验收和项目目录初始化。仓库尚未包含可运行应用、依赖清单或构建命令。
+这是[实施计划](docs/development/技术方案与工程规范.md)的第一步。当前 Vue / Tauri 桌面原型仍使用单轮对话，下一步接入同一套查询与历史功能。
 
-## 技术方向
+## 在 Windows 上运行
 
-| 部分 | 技术与职责 |
-| --- | --- |
-| 桌面壳 | Tauri 2 / Rust，管理窗口和本地子进程 |
-| 前端 | Vue 3 / TypeScript / Vite，展示会话、执行事件、结果和评测信息 |
-| 本地应用服务与 Agent | Python，管理会话、模型调用、执行控制和评测 |
-| 工具服务 | Rust，使用标准 MCP 和本地 stdio，首版一个服务进程 |
-| 存储 | SQLite 和本地文件 |
-| 外部访问 | GitHub API 和 LLM API |
+在仓库根目录打开 PowerShell。命令行需要 Python 3.14、uv、Rust stable MSVC 工具链、C++ Build Tools 和 Windows SDK。首次安装依赖需要网络。
 
-界面与 Python 之间采用本地 HTTP 还是进程通信，仍需原型验证。框架依赖、版本和打包方式在后续初始化对应模块时确定。
-
-## 目录结构
-
-```text
-TraceableEvaluableAgent/
-├── crates/
-│   ├── desktop/              # Tauri 桌面壳
-│   │   └── src/
-│   └── mcp-server/           # 一个 Rust MCP 工具服务
-│       └── src/
-├── app/                      # Python 应用服务、Agent 与评测
-│   ├── src/
-│   │   └── traceable_agent/
-│   └── tests/
-├── web/                      # Vue 前端
-│   ├── src/
-│   └── public/
-├── data/
-│   ├── tasks/                # 开发任务和正式评测任务
-│   ├── tools/                # 工具描述实验材料
-│   ├── fixtures/             # 脱敏的测试与回放样本
-│   └── experiments/          # 整理后的实验配置与结果
-├── scripts/                  # 开发、检查和打包脚本
-└── docs/
-    ├── development/          # 环境、架构决策和开发说明
-    ├── preliminary/          # 已有前期材料，沿用原有 Git 忽略规则
-    └── reports/              # 已有毕业设计报告材料
+```powershell
+cargo build --locked -p traceable-mcp-server
+uv sync --locked --project app
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 ```
 
-空目录通过 `.gitkeep` 保留。各模块的 README 说明职责；后续随实际代码增加内部目录。
+仅在根目录 `.env` 中填写以下三项。`.env.example` 会提交到 Git，请保持示例值为空。请使用支持 Chat Completions 工具调用的兼容模型。
 
-## 首个功能与边界
+| 变量 | 内容 |
+| --- | --- |
+| `LLM_API_KEY` | 模型服务的 API 密钥 |
+| `LLM_BASE_URL` | 服务的 API 根地址，按提供方要求包含版本路径，如 `/v1` |
+| `LLM_MODEL` | 模型标识符 |
 
-首个功能是查询指定仓库、指定 PR 修改了哪些文件：模型选择查询工具，本地 MCP 服务查询 GitHub，返回文件列表和来源链接，并保存最基本的执行记录。
+```powershell
+uv run --locked --project app --env-file .env traceable-agent query --repo octocat/Hello-World "PR #11914 改了哪些文件？"
+```
 
-首版仅查询、分析和生成本地草稿。重跑 CI、发布 Release、发送外部消息等写操作延后。首版不需要 Docker、独立数据库服务器、向量库或 GPU。
+也可以用 PowerShell 的 `$env:变量名` 设置这三项，去掉命令中的 `--env-file .env`。程序只读取进程环境。GitHub 查询采用匿名只读访问，无需 GitHub 令牌。请勿在问题里粘贴密钥。
 
-## 开发准备
+- 每次查询通过 `--repo owner/repo` 选择会话。同一仓库复用会话。模型只提供 `pr_number`，不能更改仓库。模型服务会接收当前问题、工具定义及查询结果。
+- 问题中提供一个编号，例如 `PR #11914`、`PR 11914` 或对应的 GitHub PR 链接。缺号、多号和模型编号不符时均不调用 GitHub。
+- 文件列表、改动类型、重命名前的路径和 PR 链接来自工具。出现“结果不完整”时，程序只取了前 100 个文件，可打开来源链接核对其余变更。
+- 单次提交的总预算为 60 秒，最多执行两次工具，重复调用也计入。可用 Ctrl+C 取消。失败时可按任务 ID 查看已完成的步骤。
 
-Windows 开发环境需要 Git、Node.js/npm、Python、Rust stable MSVC 工具链、C++ Build Tools、Windows SDK 和 WebView2；使用 uv 管理 Python 项目环境，Rust 使用 rustfmt 和 Clippy。
+## 查看历史
 
-本次仅初始化目录。后续为各模块添加依赖清单与锁文件，再提供经过验证的安装、启动和检查命令。`Cargo.lock`、`uv.lock` 及选定前端包管理器的锁文件应纳入版本管理。
+以下命令无需模型配置或网络。先查看最近 20 条任务，再用首列的完整 ID 查询单条记录。
 
-真实 API 密钥不进入源码、任务集或日志。本地 `.env` 文件及 `data/local/` 已被忽略；后者仅预留给开发期间的本地数据，不决定最终桌面应用的数据目录。供提交的配置示例只填写占位值。
+```powershell
+uv run --locked --project app traceable-agent history
+$taskId = Read-Host "输入任务 ID"
+uv run --locked --project app traceable-agent show $taskId
+```
+
+执行记录默认位于 `data/local/history.sqlite3`。可在子命令前加 `--database 路径` 指定其他数据库。记录包含提问、模型请求和回复、工具实际参数、结果或错误、步骤耗时与终态。意外退出后，下一次打开数据库会检查遗留的运行中任务并标记中断。根目录 `.env` 及 `data/local/` 已被 Git 忽略。
+
+## 开发检查
+
+先按上文构建 Rust 工具。Python 集成测试使用真实 MCP 子进程及本机模拟 HTTP 服务，无需外部凭据。
+
+```powershell
+cargo fmt --all -- --check
+cargo clippy --locked --workspace --all-targets
+cargo test --locked --workspace
+uv run --locked --project app ruff check app
+uv run --locked --project app black --check app/src app/tests
+uv run --locked --project app pytest -q app/tests
+```
+
+[命令行验收记录](docs/development/命令行查询验收.md) · [Python 应用](app/README.md) · [Rust MCP 服务](crates/mcp-server/README.md) · [项目章程](docs/development/项目章程.md) · [里程碑计划](docs/development/里程碑计划与风险清单.md)
