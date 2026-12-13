@@ -33,6 +33,18 @@ uv run --locked --project app --env-file .env traceable-agent query --repo octoc
 - 文件列表、改动类型、重命名前的路径和 PR 链接来自工具。出现“结果不完整”时，程序只取了前 100 个文件，可打开来源链接核对其余变更。
 - 单次提交的总预算为 60 秒，最多执行两次工具，重复调用也计入。可用 Ctrl+C 取消。失败时可按任务 ID 查看已完成的步骤。
 
+## 启动桌面开发版
+
+桌面窗口目前支持模型问答。PR 查询和历史记录请使用上面的命令行入口。Windows 上还需 Node.js 24、npm 和 WebView2。首次运行时在仓库根目录执行 `npm.cmd --prefix web ci` 安装前端依赖。
+
+双击 [scripts/start-desktop.cmd](scripts/start-desktop.cmd)，或在仓库根目录运行以下命令。首次编译可能需要几分钟。
+
+```powershell
+.\scripts\start-desktop.cmd
+```
+
+脚本会读取本地 `.env`（如有），并通过 Tauri 启动 Vite。两者共用 [tauri.conf.json](crates/desktop/tauri.conf.json) 中的 `build.devUrl`。如本机端口冲突，请将此处的端口改为空闲端口，然后重启开发版。
+
 ## 查看历史
 
 以下命令无需模型配置或网络。先查看最近 20 条任务，再用首列的完整 ID 查询单条记录。
