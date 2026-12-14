@@ -1,4 +1,4 @@
-"""SQLite history shared by the CLI and desktop execution paths."""
+"""通过 SQLite 保存仓库绑定、查询事件和聊天记录，供命令行与桌面端共用。"""
 
 import json
 import os
@@ -8,8 +8,12 @@ from pathlib import Path
 from typing import Self
 from uuid import uuid4
 
+from .replies import visible_reply
+
 DEFAULT_DATABASE = Path(__file__).resolve().parents[3] / "data/local/history.sqlite3"
 
+# sessions 按仓库复用，chat_turns 按对话分组。同一仓库的不同聊天只共享仓库绑定，
+# 每轮带 PR 的问答通过 task_id 关联自己的工具证据。
 _SCHEMA = """
 PRAGMA foreign_keys = ON;
 CREATE TABLE IF NOT EXISTS sessions (
@@ -34,6 +38,15 @@ CREATE TABLE IF NOT EXISTS events (
     elapsed_ms INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS events_by_task ON events(task_id);
+CREATE TABLE IF NOT EXISTS chat_turns (
+    id INTEGER PRIMARY KEY,
+    thread_id TEXT NOT NULL,
+    prompt TEXT NOT NULL,
+    answer TEXT NOT NULL,
+    task_id TEXT REFERENCES tasks(id),
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS turns_by_thread ON chat_turns(thread_id, id);
 """
 _TASKS = """
 SELECT tasks.id, session_id, repository, question, started_at, status, detail, elapsed_ms
@@ -61,7 +74,7 @@ def _redact(value, *, redact_keys=True):
 
 
 def _owner_exited(pid: int) -> bool:
-    # On Windows os.kill(pid, 0) would terminate the other process.
+    # Windows 上 os.kill(pid, 0) 可能终止目标进程，改用进程句柄检查退出状态。
     try:
         if os.name == "nt":
             import _winapi
@@ -76,12 +89,13 @@ def _owner_exited(pid: int) -> bool:
     except ProcessLookupError:
         return True
     except OSError as error:
-        # OpenProcess reports ERROR_INVALID_PARAMETER for a nonexistent PID.
-        # Access denied or an unknown error does not prove the owner exited.
+        # OpenProcess 找不到该 PID 时返回错误 87。权限不足等情况无法确认，保留运行状态。
         return getattr(error, "winerror", None) == 87
 
 
 class History:
+    """每个上下文独立管理连接。逐条提交执行事件，进程异常退出后仍可查阅已完成的步骤。"""
+
     def __init__(self, path: Path) -> None:
         self.path = path
         self._active: dict[str, str] = {}
@@ -92,6 +106,7 @@ class History:
         try:
             self._db.row_factory = sqlite3.Row
             self._db.executescript(_SCHEMA)
+            # 桌面查询和历史读取可由不同进程并发执行，只恢复所属进程已退出的任务。
             running = self._db.execute(
                 "SELECT id, owner_pid FROM tasks WHERE status = 'running'"
             ).fetchall()
@@ -133,15 +148,13 @@ class History:
         return task_id
 
     def repository_for(self, task_id: str) -> str:
-        """Use the live binding, not a possibly redacted value from the log."""
+        """执行工具时使用内存中的原始仓库名，避免误用历史中已脱敏的文本。"""
         return self._active[task_id]
 
     def event(self, task_id: str, kind: str, payload: dict, elapsed_ms: int) -> bool:
-        # The Rust tool has fixed field names, also used by the CLI to render
-        # results. A local model's placeholder key can be as short as "file".
+        # Rust 返回固定字段名。若本地占位密钥恰好是 file，替换键名会破坏 files 等字段。
         saved = _redact(payload, redact_keys=kind != "tool_result")
-        # Test status and write the event in a single statement, even if a
-        # separate connection cancels the task while a tool is returning.
+        # 用一条 SQL 同时检查状态并写入，防止另一连接在检查和写入之间取消任务。
         with self._db:
             write = self._db.execute(
                 """INSERT INTO events(task_id, kind, payload, elapsed_ms)
@@ -158,6 +171,7 @@ class History:
     def finish(
         self, task_id: str, status: str, detail: str, elapsed_ms: int | None
     ) -> bool:
+        """只有首次将运行中任务改为终态时返回 True，后续结果不能覆盖它。"""
         if status not in _TERMINAL:
             raise ValueError("无效的任务终态。")
         with self._db:
@@ -173,6 +187,47 @@ class History:
         rows = self._db.execute(_TASKS + " ORDER BY tasks.rowid DESC LIMIT ?", (limit,))
         return [dict(row) for row in rows]
 
+    def append_turn(self, thread_id: str, prompt: str, answer: str, task_id=None):
+        with self._db:
+            self._db.execute(
+                """INSERT INTO chat_turns(thread_id,prompt,answer,task_id,created_at)
+                   VALUES (?,?,?,?,?)""",
+                (
+                    thread_id,
+                    _redact(prompt),
+                    _redact(answer),
+                    task_id,
+                    datetime.now(UTC).isoformat(),
+                ),
+            )
+
+    def threads(self) -> list[dict]:
+        rows = self._db.execute(
+            """SELECT t.thread_id AS id, substr(t.prompt,1,80) AS title,
+                      last.created_at AS updated_at, grouped.turns
+               FROM (SELECT min(id) AS first_id, max(id) AS last_id, count(*) AS turns
+                     FROM chat_turns GROUP BY thread_id) grouped
+               JOIN chat_turns t ON t.id = grouped.first_id
+               JOIN chat_turns last ON last.id = grouped.last_id ORDER BY last.id DESC"""
+        )
+        return [dict(row) for row in rows]
+
+    def conversation(self, thread_id: str, limit: int = -1) -> list[dict]:
+        # 倒序取最近若干轮，再按对话顺序交给模型。界面回看时默认读取全部记录。
+        rows = self._db.execute(
+            """SELECT prompt, answer, task_id FROM chat_turns
+               WHERE thread_id = ? ORDER BY id DESC LIMIT ?""",
+            (thread_id, limit),
+        )
+        return [
+            {
+                "prompt": prompt,
+                "answer": visible_reply(answer),
+                "task": self.get(task_id) if task_id else None,
+            }
+            for prompt, answer, task_id in reversed(rows.fetchall())
+        ]
+
     def get(self, task_id: str) -> dict | None:
         row = self._db.execute(_TASKS + " WHERE tasks.id = ?", (task_id,)).fetchone()
         if row is None:
@@ -183,6 +238,11 @@ class History:
         )
         return {
             **row,
+            "detail": (
+                visible_reply(row["detail"])
+                if row["status"] == "succeeded"
+                else row["detail"]
+            ),
             "events": [
                 {"kind": kind, "payload": json.loads(payload), "elapsed_ms": elapsed}
                 for kind, payload, elapsed in events

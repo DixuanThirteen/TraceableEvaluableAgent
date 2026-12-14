@@ -15,9 +15,9 @@
 * { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: #383e49 transparent; }
 body, h1, h2, p, pre { margin: 0; }
 button, input, textarea { color: inherit; font: inherit; }
-button, .icon-button, .metadata span, .source a, .warning, .steps span, .hint, .status,
+button, .icon-button, .metadata span, .source a, .warning, .status,
 .brand, .field, .tabs, .workspace-header, .recent header, .result-heading, .metadata,
-.path, .task-id, summary, .filter, .progress h2 {
+.path, .task-id, summary, .filter {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -37,12 +37,13 @@ input { background: transparent; border: 0; padding: 0; width: 100%; min-width: 
 input::placeholder { color: #828998; }
 code, pre, .path { font: 13px/1.65 Consolas, 'Microsoft YaHei UI', monospace; }
 .trailing { margin-left: auto; }
-.muted, .metadata, .hint, .old-path, .task-id, summary code, summary .trailing { color: var(--muted); }
+.muted, .metadata, .old-path, .task-id, summary code, summary .trailing { color: var(--muted); }
 .error-text, .warning { color: var(--danger); font-size: 13px; overflow-wrap: anywhere; }
 .error-text svg { vertical-align: -3px; margin-right: 6px; }
 .spin, .spinner { animation: spin .9s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
+/* 主栏允许收缩到内容固有宽度以下，长路径和执行记录在栏内换行或滚动。 */
 .desktop { display: grid; grid-template-columns: clamp(236px, 22vw, 300px) minmax(0, 1fr); height: 100dvh; }
 .sidebar {
   display: flex;
@@ -53,7 +54,7 @@ code, pre, .path { font: 13px/1.65 Consolas, 'Microsoft YaHei UI', monospace; }
   padding: 0 14px 12px;
 }
 .brand { height: 72px; padding: 0 10px; gap: 11px; flex-shrink: 0; font-size: 18px; letter-spacing: -.4px; }
-.brand-icon, .empty-icon { display: grid; place-items: center; border-radius: 9px; }
+.brand-icon { display: grid; place-items: center; border-radius: 9px; }
 .brand-icon { width: 31px; height: 31px; background: #4776e8; color: white; }
 nav, .history-list { display: grid; gap: 4px; }
 nav button, .about button { justify-content: flex-start; padding: 10px 12px; gap: 11px; color: #c4cad4; }
@@ -70,7 +71,6 @@ nav button.active { color: #a4c0ff; background: #253251; font-weight: 600; }
 .history-question, .history-meta span { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
 .history-question { display: block; font-size: 13px; }
 .dot { display: inline-block; width: 6px; height: 6px; background: currentColor; border-radius: 50%; }
-.history-question .dot { margin: 0 9px 2px 0; }
 .history-meta { display: flex; justify-content: space-between; gap: 6px; margin: 5px 0 0 15px; color: var(--muted); font-size: 11px; }
 .history-meta time { font-variant-numeric: tabular-nums; }
 .about { margin-top: auto; padding-top: 14px; position: relative; }
@@ -79,35 +79,25 @@ nav button.active { color: #a4c0ff; background: #253251; font-weight: 600; }
 .desktop.collapsed { grid-template-columns: 62px minmax(0, 1fr); }
 .collapsed .sidebar { padding-inline: 10px; }
 .collapsed .brand { padding: 0; justify-content: center; }
-.collapsed :is(.brand strong, nav span, nav .trailing, .recent, .about span) { display: none; }
+.collapsed :is(.brand strong, nav span, .recent, .about span) { display: none; }
 
-.workspace { display: grid; grid-template-rows: 64px minmax(0, 1fr); min-width: 0; }
+.workspace { display: grid; grid-template-rows: 64px minmax(0, 1fr); min-width: 0; min-height: 0; }
 .workspace-header { padding-inline: 25px 32px; border-bottom: 1px solid var(--border); gap: 15px; }
 .divider { background: var(--border); height: 17px; width: 1px; }
 h1 { font-size: 16px; font-weight: 600; }
 h2 { font-size: 19px; font-weight: 600; }
-.work-area { overflow: auto; padding: 30px clamp(24px, 3.5vw, 60px); }
-.work-area > * { max-width: 1060px; margin-inline: auto; }
-.query-form { position: relative; display: grid; grid-template-columns: 30% 142px minmax(0, 1fr) auto; align-items: end; gap: 14px; margin-bottom: 30px; }
-.query-form label { display: grid; gap: 8px; min-width: 0; font-size: 13px; color: #c2c7d2; }
+
 .field, .filter { border: 1px solid #393e4a; background: var(--panel); color: var(--muted); border-radius: 8px; padding: 0 12px; height: 41px; }
 .field input, .filter input { color: #ecedf2; font-size: 14px; }
 .field:focus-within, .filter:focus-within { border-color: #7097f7; box-shadow: 0 0 0 3px #4377f51c; }
 .secondary, .primary { font-size: 13px; padding: 0 14px; height: 33px; border: 1px solid #383d49; background: #1e2129; }
 .secondary:hover:not(:disabled) { background: #2a2e38; }
-.query-form > button { height: 41px; min-width: 96px; font-size: 14px; font-weight: 600; }
+
 .primary { color: white; border-color: #628df6; background: #426fda; }
 .primary:hover:not(:disabled) { background: #5280ef; }
 .surface { border: 1px solid var(--border); background: #171a20; border-radius: 11px; overflow: hidden; }
-.placeholder { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 11px; min-height: 55vh; color: var(--muted); text-align: center; }
-.empty-icon { width: 60px; height: 60px; background: #1a2843; color: var(--accent); border-radius: 18px; margin-bottom: 8px; }
-.placeholder h2 { color: #eee; }
-.hint { margin-top: 12px; font-size: 12px; }
-.progress { padding: 28px; }
-.progress h2, .progress .spin { color: var(--accent); font-size: 16px; }
-.steps { display: flex; align-items: center; flex-wrap: wrap; gap: 9px; margin-top: 18px; font-size: 12px; color: var(--muted); }
-.steps span svg { color: var(--green); }
 
+/* 聊天和历史回放共用结果样式，紧凑布局由聊天视图单独调整。 */
 .result { border-top: 1px solid var(--border); padding: 28px 0 14px; }
 .result-heading { flex-wrap: wrap; gap: 12px; }
 .result-heading h2 { overflow-wrap: anywhere; }
@@ -152,14 +142,10 @@ summary:hover { background: #ffffff06; }
 summary svg { color: var(--muted); }
 details[open] summary svg { transform: rotate(90deg); }
 pre { background: #101217; padding: 16px; color: #c0cee5; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 350px; overflow: auto; }
-@media (max-width: 1050px) {
-  .query-form { grid-template-columns: minmax(0, 1fr) 142px; }
-  .query-form > button { width: 100%; }
-}
 @media (max-width: 730px) {
   .desktop:not(.collapsed) .sidebar { position: absolute; inset: 0 auto 0 0; width: 242px; z-index: 3; box-shadow: 12px 0 40px #0007; }
   .desktop:not(.collapsed) .workspace { grid-column: 1 / -1; padding-left: 242px; }
-  .work-area { padding: 18px; }
+
   .workspace-header { padding-inline: 12px; }
   .tabs { gap: 12px; }
   .filter { min-width: 80px; }

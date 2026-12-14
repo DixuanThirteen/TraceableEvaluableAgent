@@ -1,4 +1,4 @@
-"""Exercise the desktop protocol with real stdin/stdout pipes and a local database."""
+"""用真实子进程管道和临时数据库验证桌面通信、控制消息与退出行为。"""
 
 import json
 import subprocess
@@ -10,6 +10,7 @@ from traceable_agent.history import History
 
 QUERY = {"action": "query", "repository": "owner/repo", "question": "PR #42 改了什么？"}
 
+# 只替换需要联网的查询步骤，保留计时、取消和写入终态的逻辑。
 BRIDGE = """
 import asyncio
 import os
@@ -59,7 +60,7 @@ def exchange(db, request, control=None):
             process.stdin.flush()
             if control == "eof":
                 process.stdin.close()
-            # A normal request must finish while Rust still owns the write end.
+            # 模拟 Rust 持有管道写端等待结果。正常请求必须能在收到 EOF 前退出。
             assert process.wait(timeout=20) == 0
         finally:
             if process.poll() is None:

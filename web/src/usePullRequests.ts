@@ -22,7 +22,7 @@ export function usePullRequests(repository: Ref<string>) {
   let page = 0
   let generation = 0
 
-  // The previous repository's response can arrive after switching away and back.
+  // 切走再切回同一仓库时，仓库名相同也可能收到上次访问的迟到响应。
   watch(repo, () => {
     generation++
     items.value = []
@@ -56,7 +56,7 @@ export function usePullRequests(repository: Ref<string>) {
     const result = await request<PullPage>('list_pull_requests', { page: next })
     if (!result || current !== generation) return
 
-    // A new PR can push the last entry of one page onto the next one.
+    // 翻页期间新增的 PR 可能把上一页末项挤到下一页，按编号合并以免重复显示。
     const rows = new Map<number, PullRequest>()
     if (next > 1) for (const item of items.value) rows.set(item.number, item)
     for (const item of result.items) rows.set(item.number, item)

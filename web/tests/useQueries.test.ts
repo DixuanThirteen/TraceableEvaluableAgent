@@ -13,136 +13,63 @@ vi.mock('@tauri-apps/api/core', () => ({
 
 beforeEach(() => invoke.mockReset())
 
-function record(id: string, number: number) {
-  return {
-    id, repository: 'demo/repo', question: '改了哪些文件？',
-    events: [{ kind: 'validated', payload: { pr_number: number }, elapsed_ms: 1 }],
-  }
-}
+const attachment = { repository: 'demo/repo', number: 7 }
 
-it('keeps the user’s draft independent of PR selection and clears both on reset', () => {
+it('requires a chat, a nonblank question and a valid attachment before querying', async () => {
   const state = useQueries()
-  state.changeRepository('demo/repo')
-  state.pickPullRequest(11914)
-  expect(state.prNumber.value).toBe(11914)
-  expect(state.question.value).toBe('')
-  expect(state.canQuery.value).toBe(false)
-  state.question.value = '  列出前 3 个文件  '
-  state.pickPullRequest(42)
-  expect(state.prNumber.value).toBe(42)
-  expect(state.question.value).toBe('  列出前 3 个文件  ')
-  expect(state.canQuery.value).toBe(true)
-  state.reset()
-  expect(state.question.value).toBe('')
-  expect(state.prNumber.value).toBeNull()
+  await expect(state.submit(' ', attachment, '问题')).rejects.toThrow()
+  await expect(state.submit('chat', attachment, '  ')).rejects.toThrow()
+  await expect(state.submit('chat', { ...attachment, number: 0 }, '问题')).rejects.toThrow()
+  await expect(state.submit('chat', { ...attachment, repository: 'oops' }, '问题')).rejects.toThrow()
+  expect(state.running.value).toBe(false)
   expect(invoke).not.toHaveBeenCalled()
 })
 
-it('requires a selected PR, a nonblank question and a valid repository to submit', async () => {
+it('submits one chat query, cancels once and ignores delayed progress', async () => {
   const state = useQueries()
-  state.changeRepository('demo/repo')
-  state.question.value = 'PR #7 改了什么？'
-  expect(state.prNumber.value).toBeNull()
-  expect(state.canQuery.value).toBe(false)
-  await state.submit()
-  state.pickPullRequest(7)
-  state.question.value = '   '
-  expect(state.canQuery.value).toBe(false)
-  await state.submit()
-  state.question.value = '改了什么？'
-  state.repository.value = 'missing-repo'
-  expect(state.canQuery.value).toBe(false)
-  await state.submit()
-  expect(invoke).not.toHaveBeenCalled()
-})
-
-it('loads only the history list on startup and leaves the form empty', async () => {
-  const state = useQueries()
-  const rows = [{ id: 'a', repository: 'demo/repo', question: 'PR #7 改了什么？' }]
-  invoke.mockResolvedValueOnce(rows)
-  await state.refresh()
-  expect(invoke.mock.calls).toEqual([['query_history']])
-  expect(state.records.value).toEqual(rows)
-  expect(state.selected.value).toBeNull()
-  expect(state.prNumber.value).toBeNull()
-  expect(state.question.value).toBe('')
-})
-
-it('restores only the validated number when inspecting history and drops it on repository change', async () => {
-  const state = useQueries()
-  const task = record('a', 42)
-  invoke.mockResolvedValueOnce(task)
-  await state.inspect('a')
-  expect(invoke).toHaveBeenCalledWith('query_detail', { id: 'a' })
-  expect(state.selected.value).toEqual(task)
-  expect(state.repository.value).toBe('demo/repo')
-  expect(state.prNumber.value).toBe(42)
-  expect(state.question.value).toBe('')
-  expect(state.canQuery.value).toBe(false)
-  state.changeRepository('demo/other')
-  expect(state.selected.value).toBeNull()
-  expect(state.prNumber.value).toBeNull()
-})
-
-it('does not infer an unvalidated number from old question text', async () => {
-  const state = useQueries()
-  state.pickPullRequest(11914)
-  state.question.value = '查看重命名文件'
-  const task = { id: 'a', repository: 'demo/repo', question: 'PR #7', status: 'failed', events: [] }
-  invoke.mockResolvedValueOnce(task)
-  await state.inspect('a')
-  expect(state.selected.value).toEqual(task)
-  expect(state.prNumber.value).toBeNull()
-  expect(state.question.value).toBe('')
-})
-
-it('ignores stale history details after the user selects a different task', async () => {
-  const state = useQueries()
-  const first = Promise.withResolvers()
-  invoke.mockReturnValueOnce(first.promise).mockResolvedValueOnce(record('b', 2))
-  const pending = state.inspect('a')
-  await state.inspect('b')
-  first.resolve(record('a', 1))
-  await pending
-  expect(state.selectedId.value).toBe('b')
-  expect(state.prNumber.value).toBe(2)
-  expect(state.question.value).toBe('')
-})
-
-it('keeps one query active, cancels it once and drops late progress', async () => {
-  const state = useQueries()
-  state.changeRepository('demo/repo')
-  state.pickPullRequest(7)
-  state.question.value = '  哪些文件被重命名了？  '
   const task = Promise.withResolvers()
-  invoke.mockReturnValueOnce(task.promise).mockResolvedValueOnce(undefined).mockResolvedValueOnce([])
-  const pending = state.submit()
-  await state.submit()
+  invoke.mockReturnValueOnce(task.promise).mockResolvedValueOnce(undefined)
+  const pending = state.submit('thread', { ...attachment, repository: ' demo/repo ' }, '  改了什么？  ')
+  await expect(state.submit('other', attachment, '另一个问题')).rejects.toThrow()
   const { onProgress } = invoke.mock.calls[0][1]
   expect(invoke).toHaveBeenCalledWith('query_pr', {
-    repository: 'demo/repo', prNumber: 7, question: '哪些文件被重命名了？', onProgress,
+    threadId: 'thread', repository: 'demo/repo', prNumber: 7, question: '改了什么？', onProgress,
   })
   onProgress.onmessage({ task_id: 'q', kind: 'started' })
-  expect(state.progress.value).toHaveLength(1)
+  expect(state.progress.value?.kind).toBe('started')
   await state.cancel()
   await state.cancel()
   expect(state.cancelling.value).toBe(true)
   task.resolve({ id: 'q', status: 'cancelled' })
-  await pending
-  onProgress.onmessage({ task_id: 'q', kind: 'tool_result' })
-  expect(state.progress.value).toHaveLength(1)
-  expect(state.selected.value?.status).toBe('cancelled')
+  await expect(pending).resolves.toEqual({ id: 'q', status: 'cancelled' })
   expect(state.running.value).toBe(false)
-  expect(invoke.mock.calls.map(call => call[0])).toEqual(['query_pr', 'cancel_query', 'query_history'])
+  expect(state.cancelling.value).toBe(false)
+  onProgress.onmessage({ task_id: 'q', kind: 'tool_result' })
+  expect(state.progress.value?.kind).toBe('started')
+  expect(invoke.mock.calls.map(call => call[0])).toEqual(['query_pr', 'cancel_query'])
 })
 
-it('allows retry after a bridge failure', async () => {
+it('never applies stale cancellation errors or progress to a later chat query', async () => {
   const state = useQueries()
-  state.changeRepository('demo/repo')
-  state.pickPullRequest(7)
-  state.question.value = '改了哪些文件？'
-  invoke.mockRejectedValueOnce('无法启动 Python').mockResolvedValueOnce([])
-  await state.submit()
-  expect(state.error.value).toContain('Python')
-  expect(state.canQuery.value).toBe(true)
+  const first = Promise.withResolvers()
+  const second = Promise.withResolvers()
+  const cancel = Promise.withResolvers()
+  invoke.mockReturnValueOnce(first.promise).mockReturnValueOnce(cancel.promise).mockReturnValueOnce(second.promise)
+  const previous = state.submit('one', attachment, '旧查询')
+  const oldChannel = invoke.mock.calls[0][1].onProgress
+  const cancelling = state.cancel()
+  first.resolve({ id: 'q1' })
+  await previous
+  const next = state.submit('two', attachment, '新查询')
+  expect(state.progress.value).toBeNull()
+  // 先让新查询报告进度，再送达旧通道的消息和取消错误，复现跨轮次乱序。
+  invoke.mock.calls[2][1].onProgress.onmessage({ task_id: 'q2', kind: 'tool_request' })
+  oldChannel.onmessage({ task_id: 'q1', kind: 'tool_result' })
+  cancel.reject('已结束')
+  await cancelling
+  expect(state.running.value).toBe(true)
+  expect(state.cancelling.value).toBe(false)
+  expect(state.progress.value).toEqual({ task_id: 'q2', kind: 'tool_request' })
+  second.resolve({ id: 'q2' })
+  await next
 })

@@ -1,53 +1,28 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, useTemplateRef } from 'vue'
+import { onMounted, ref } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
-import {
-  BookMarked, Check, ChevronRight, CircleAlert, Clock3, GitPullRequest,
-  History, Info, LoaderCircle, MessageSquare, PanelLeft, Plus, RefreshCw, Search, Square,
-} from '@lucide/vue'
+import { GitPullRequest, History, Info, MessageSquare, PanelLeft, Plus, RefreshCw } from '@lucide/vue'
 import ChatView from './components/ChatView.vue'
-import QueryResult from './components/QueryResult.vue'
-import PullRequestPicker from './components/PullRequestPicker.vue'
-import { eventLabel, formatTime, statusLabel } from './query'
-import { useQueries } from './useQueries'
+import PrToolCatalog from './components/PrToolCatalog.vue'
+import { formatTime } from './query'
+import { useChats } from './useChats'
 
-const {
-  repository, question, records, selected, selectedId, refreshing, loadingId,
-  running, cancelling, progress, error, historyError, canQuery,
-  submit, cancel, reset, inspect, refresh, prNumber, changeRepository, pickPullRequest,
-} = useQueries()
-
-const chat = ref(false)
+const chats = useChats()
 const collapsed = ref(window.innerWidth <= 730)
 const showInfo = ref(false)
 const appInfo = ref('')
-const questionInput = useTemplateRef('questionInput')
-const phase = computed(() => {
-  if (cancelling.value) return '正在取消查询'
-  const last = progress.value.at(-1)?.kind
-  if (!last) return '正在启动查询'
-  if (last === 'tool_request') return '正在从 GitHub 获取文件'
-  if (progress.value.some(p => p.kind === 'tool_result')) return '正在生成摘要'
-  if (last === 'model_request') return '正在等待模型选择工具'
-  return eventLabel[last] ?? '正在处理'
-})
 
 onMounted(() => {
-  void refresh()
+  // 启动时只取侧栏摘要，用户选中会话后再读取每轮回答和 PR 证据。
+  void chats.refresh()
   void invoke<{ name: string; version: string }>('get_app_info')
     .then(info => { appInfo.value = info.name + ' · v' + info.version })
     .catch(reason => { appInfo.value = String(reason) })
 })
 
-function selectPr(number: number) {
-  pickPullRequest(number)
-  void nextTick(() => questionInput.value?.focus())
-}
-
-function openHistory(id: string) {
-  chat.value = false
+function openChat(id = '') {
   if (window.innerWidth <= 730) collapsed.value = true
-  void inspect(id)
+  void chats.open(id)
 }
 </script>
 
@@ -59,34 +34,24 @@ function openHistory(id: string) {
         <strong>Trace Agent</strong>
       </div>
       <nav aria-label="工作区">
-        <button :class="{ active: !chat }" title="PR 查询" @click="chat = false">
-          <GitPullRequest /> <span>PR 查询</span>
-          <LoaderCircle v-if="running" class="spin trailing" />
-        </button>
-        <button :class="{ active: chat }" title="模型问答" @click="chat = true">
-          <MessageSquare /> <span>模型问答</span>
+        <button :class="{ active: !chats.id }" title="新聊天" :disabled="!!chats.pending" @click="openChat()">
+          <Plus /> <span>新聊天</span>
         </button>
       </nav>
       <section class="recent">
         <header>
-          <History :size="15" /> 最近查询
-          <button class="icon-button trailing" title="刷新历史" aria-label="刷新历史"
-            :disabled="refreshing || running" @click="refresh()">
-            <RefreshCw :size="14" :class="{ spin: refreshing }" />
+          <History :size="15" />历史会话
+          <button class="icon-button trailing" aria-label="刷新会话" title="刷新会话" @click="chats.refresh()">
+            <RefreshCw :size="14" />
           </button>
         </header>
-        <p v-if="historyError" role="alert" class="error-text">{{ historyError }}</p>
-        <p v-else-if="!records.length" class="muted">{{ refreshing ? '读取中…' : '还没有查询记录' }}</p>
+        <p v-if="chats.listError" class="error-text">{{ chats.listError }}</p>
+        <p v-else-if="!chats.threads.length" class="muted">还没有历史会话</p>
         <div class="history-list">
-          <button v-for="row in records" :key="row.id" :disabled="running"
-            :class="{ chosen: !chat && row.id === selectedId }"
-            :title="row.repository + ' · ' + row.question + ' · ' + statusLabel[row.status] + ' · ' + row.id"
-            @click="openHistory(row.id)">
-            <span class="history-question"><i :class="['dot', row.status]"></i>{{ row.question }}</span>
-            <span class="history-meta">
-              <span>{{ row.repository }}</span>
-              <time>{{ formatTime(row.started_at) }}</time>
-            </span>
+          <button v-for="row in chats.threads" :key="row.id" :disabled="!!chats.pending"
+            :class="{ chosen: chats.id === row.id }" :title="row.title" @click="openChat(row.id)">
+            <span class="history-question"><MessageSquare :size="13" />{{ row.title }}</span>
+            <span class="history-meta"><span>{{ row.turns }} 轮对话</span><time>{{ formatTime(row.updated_at) }}</time></span>
           </button>
         </div>
       </section>
@@ -103,61 +68,10 @@ function openHistory(id: string) {
         <button class="icon-button" :title="collapsed ? '展开侧栏' : '收起侧栏'"
           aria-label="切换侧栏" @click="collapsed = !collapsed"><PanelLeft :size="17" /></button>
         <div class="divider"></div>
-        <h1>{{ chat ? '模型问答' : 'PR 变更文件' }}</h1>
-        <button v-if="!chat" class="secondary trailing" :disabled="running" @click="reset">
-          <Plus :size="16" />新查询
-        </button>
+        <h1>{{ chats.turns[0]?.prompt || '模型问答' }}</h1>
+        <PrToolCatalog />
       </header>
-      <ChatView v-show="chat" />
-      <div v-show="!chat" class="work-area">
-        <form class="query-form" @submit.prevent="submit">
-          <label>
-            GitHub 公开仓库
-            <span class="field">
-              <BookMarked :size="16" />
-              <input :value="repository" placeholder="owner/repo" autocomplete="off"
-                @input="changeRepository(($event.target as HTMLInputElement).value)"
-                :disabled="running || !!loadingId" spellcheck="false" required />
-            </span>
-          </label>
-          <PullRequestPicker :repository="repository" :number="prNumber"
-            :disabled="running || !!loadingId || chat" @pick="selectPr" />
-          <label>
-            查询问题
-            <span class="field">
-              <input ref="questionInput" v-model="question" placeholder="请输入问题"
-                :disabled="running || !!loadingId" autocomplete="off" required />
-            </span>
-          </label>
-          <button v-if="running" type="button" class="secondary" :disabled="cancelling" @click="cancel">
-            <Square :size="14" />{{ cancelling ? '取消中' : '取消' }}
-          </button>
-          <button v-else class="primary" type="submit" :disabled="!canQuery">
-            <Search :size="16" />查询
-          </button>
-        </form>
-        <p v-if="error" role="alert" class="error-text"><CircleAlert :size="16" />{{ error }}</p>
-        <section v-if="running" class="progress surface" role="status">
-          <h2><LoaderCircle class="spin" :size="19" />{{ phase }}</h2>
-          <div class="steps">
-            <template v-for="(step, index) in progress" :key="index">
-              <ChevronRight v-if="index" :size="13" />
-              <span><Check :size="14" />{{ eventLabel[step.kind] ?? step.kind }}</span>
-            </template>
-          </div>
-        </section>
-        <div v-else-if="loadingId || (refreshing && !records.length && !selected)" class="placeholder">
-          <LoaderCircle class="spin" />正在读取记录…
-        </div>
-        <QueryResult v-else-if="selected" :key="selected.id" :task="selected" />
-        <div v-else-if="!error" class="placeholder">
-          <span class="empty-icon"><GitPullRequest :size="30" /></span>
-          <h2>{{ prNumber ? 'PR #' + prNumber : '查询一个 PR 的变更文件' }}</h2>
-          <p v-if="prNumber">输入问题后，点击“查询”或按回车。无需再写 PR 编号。</p>
-          <p v-else>填写仓库，选择 PR 编号，然后输入你的问题。</p>
-          <span class="hint"><Clock3 :size="13" />查询记录保存在本机</span>
-        </div>
-      </div>
+      <ChatView :chat="chats" />
     </main>
   </div>
 </template>

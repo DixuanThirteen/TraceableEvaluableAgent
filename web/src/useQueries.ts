@@ -1,136 +1,54 @@
 import { Channel, invoke } from '@tauri-apps/api/core'
-import { computed, ref, shallowRef } from 'vue'
-import { validatedNumber, validPrNumber, validRepository, type Progress, type Task, type TaskSummary } from './query'
+import { ref, shallowRef } from 'vue'
+import { validPrNumber, validRepository, type Progress, type Task } from './query'
+
+export interface Attachment { repository: string; number: number }
 
 export function useQueries() {
-  const repository = ref('octocat/Hello-World')
-  const prNumber = ref<number | null>(null)
-  const question = ref('')
-  const records = shallowRef<TaskSummary[]>([])
-  const selected = shallowRef<Task | null>(null)
-  const loadingId = ref('')
-  const refreshing = ref(false)
   const running = ref(false)
   const cancelling = ref(false)
-  const progress = ref<Progress[]>([])
-  const error = ref('')
-  const historyError = ref('')
-  const selectedId = computed(() => loadingId.value || selected.value?.id)
-  const canQuery = computed(() =>
-    validRepository(repository.value.trim()) && validPrNumber(prNumber.value) &&
-    !!question.value.trim() && !running.value && !loadingId.value,
-  )
+  const progress = shallowRef<Progress | null>(null)
+  let revision = 0
 
-  // A slow history read must never replace a newer selection or a fresh query.
-  let selection = 0
-  let refreshVersion = 0
-  async function refresh() {
-    const version = ++refreshVersion
-    const current = selection
-    refreshing.value = true
-    historyError.value = ''
-    try {
-      const rows = await invoke<TaskSummary[]>('query_history')
-      if (version !== refreshVersion) return
-      records.value = rows
-      if (selection !== current || running.value) return
-      if (selected.value?.status === 'running' && !question.value) {
-        await inspect(selected.value.id)
-      }
-    } catch (reason) {
-      if (version === refreshVersion) historyError.value = String(reason)
-    } finally {
-      if (version === refreshVersion) refreshing.value = false
+  async function submit(threadId: string, attachment: Attachment, prompt: string): Promise<Task> {
+    if (running.value) throw new Error('已有 PR 查询正在执行。')
+    const repository = attachment.repository.trim()
+    const question = prompt.trim()
+    if (!threadId.trim() || !question) throw new Error('请在会话中输入查询问题。')
+    if (!validRepository(repository) || !validPrNumber(attachment.number)) {
+      throw new Error('请检查附件中的 GitHub 仓库和 PR 编号。')
     }
-  }
 
-  async function inspect(id: string) {
-    if (running.value) return
-    const version = ++selection
-    loadingId.value = id
-    error.value = ''
-    try {
-      const task = await invoke<Task>('query_detail', { id })
-      if (version !== selection) return
-      selected.value = task
-      repository.value = task.repository
-      prNumber.value = validatedNumber(task)
-      question.value = ''
-    } catch (reason) {
-      if (version === selection) error.value = String(reason)
-    } finally {
-      if (version === selection) loadingId.value = ''
-    }
-  }
-
-  function clearResult() {
-    selection++
-    loadingId.value = ''
-    selected.value = null
-    error.value = ''
-  }
-
-  function reset() {
-    if (running.value) return
-    clearResult()
-    prNumber.value = null
-    question.value = ''
-  }
-
-  function changeRepository(value: string) {
-    if (running.value || loadingId.value) return
-    if (repository.value.trim().toLowerCase() !== value.trim().toLowerCase()) {
-      clearResult()
-      prNumber.value = null
-    }
-    repository.value = value
-  }
-
-  function pickPullRequest(number: number) {
-    if (running.value || loadingId.value || !validPrNumber(number) || !validRepository(repository.value.trim())) return
-    clearResult()
-    prNumber.value = number
-  }
-
-  async function submit() {
-    if (!canQuery.value) return
-    const version = ++selection
-    error.value = ''
+    const version = ++revision
     running.value = true
-    selected.value = null
-    progress.value = []
+    progress.value = null
     try {
+      // 上一轮的通道可能在新查询启动后才送达消息，单看 running 无法区分。
       const onProgress = new Channel<Progress>(message => {
-        if (version === selection && running.value) progress.value.push(message)
+        if (version === revision && running.value) progress.value = message
       })
-      selected.value = await invoke<Task>('query_pr', {
-        repository: repository.value.trim(), prNumber: prNumber.value, question: question.value.trim(), onProgress,
+      return await invoke<Task>('query_pr', {
+        threadId, repository, prNumber: attachment.number, question, onProgress,
       })
-    } catch (reason) {
-      error.value = String(reason)
     } finally {
       running.value = cancelling.value = false
-      void refresh()
     }
   }
 
   async function cancel() {
     if (!running.value || cancelling.value) return
     cancelling.value = true
-    const version = selection
+    const version = revision
     try {
+      // 取消命令只负责发出请求，最终状态仍由 query_pr 返回。
       await invoke('cancel_query')
     } catch (reason) {
-      if (version === selection && running.value) {
-        cancelling.value = false
-        error.value = String(reason)
-      }
+      // 查询可能已经结束，迟到的取消错误不应影响下一轮。
+      if (version !== revision || !running.value) return
+      cancelling.value = false
+      throw reason
     }
   }
 
-  return {
-    repository, question, records, selected, selectedId, refreshing, loadingId,
-    running, cancelling, progress, error, historyError, canQuery,
-    submit, cancel, reset, inspect, refresh, prNumber, changeRepository, pickPullRequest,
-  }
+  return { running, cancelling, progress, submit, cancel }
 }

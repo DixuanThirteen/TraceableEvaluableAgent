@@ -1,14 +1,18 @@
+/* 输入框随草稿增高，剩余空间交给消息列表独立滚动。 */
 .chat-view {
   --chat-width: 736px;
   --gutter: clamp(14px, 4vw, 32px);
   display: grid;
   grid-template-rows: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr);
+  overflow: hidden;
   min-height: 0;
 }
 
 .conversation {
   min-height: 0;
-  overflow: auto;
+  overflow-y: auto;
+  scrollbar-gutter: stable both-edges;
   overscroll-behavior: contain;
   scrollbar-color: #484848 transparent;
   scrollbar-width: thin;
@@ -182,3 +186,38 @@
   border-radius: 50%;
   animation: spin 0.75s linear infinite;
 }
+
+.workspace-header h1 { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.history-question svg { vertical-align: -2px; margin-right: 7px; color: var(--muted); }
+.message small { display: flex; align-items: center; gap: 4px; color: #b9d5ff; margin-bottom: 3px; }
+.message-list .result { border: 1px solid var(--border); border-radius: 14px; padding: 18px; }
+.message-list .result-heading h2 { font-size: 15px; }
+.composer-area > .error-text { max-width: var(--chat-width); margin: 0 auto 10px; }
+.composer { background: #24272f; border-color: #40444e; anchor-name: --composer; }
+.composer:focus-within { border-color: #656d80; }
+.plus-button { width: 31px; height: 31px; border-radius: 50%; background: #383c45; }
+.plus-button:hover, #add-menu button:hover { background: #414653; }
+/* 附件菜单位于弹出层，锚定输入框可跟随多行文本引起的高度变化。 */
+#add-menu {
+  position: fixed; position-anchor: --composer; inset: auto;
+  bottom: calc(anchor(top) + 7px); left: anchor(left); margin: 0;
+  width: min(310px, 85vw); border-radius: 16px; padding: 8px;
+  color: inherit; border: 1px solid #41444d; background: #26282f; box-shadow: 0 10px 28px #0005;
+}
+#add-menu > span { display: block; color: var(--muted); padding: 5px 9px; font-size: 12px; }
+#add-menu button { width: 100%; padding: 10px; justify-content: start; }
+#add-menu svg:first-child { color: var(--accent); }
+.attachment { display: flex; width: fit-content; max-width: 100%; background: #273751; border-radius: 9px; padding: 5px; color: #bbd3ff; font-size: 13px; }
+.attachment button:first-child { white-space: normal; word-break: break-all; text-align: left; }
+.attachment button:hover { color: white; }
+.pr-dialog { width: min(540px, 94vw); color: inherit; background: #1b1e26; border: 1px solid #414756; border-radius: 18px; padding: 20px; }
+.pr-dialog::backdrop { background: #070910a8; }
+.pr-dialog > p { margin-top: 8px; font-size: 13px; }
+.reuse-pr { font-size: 12px; height: 29px; padding-inline: 9px; }
+.pr-dialog > header, .pr-dialog > footer { display: flex; align-items: center; gap: 10px; font-weight: 600; }
+.pr-dialog > footer { margin-top: 22px; justify-content: flex-end; font-weight: 400; }
+.pr-dialog .primary { padding: 6px 14px; font-size: 13px; }
+.attachment-fields { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) 142px; gap: 12px; margin-top: 18px; }
+.attachment-fields label { display: grid; gap: 8px; font-size: 13px; color: #c2c7d2; }
+/* 展开绝对定位的候选列表时为其留出空间，避免遮挡确认按钮。 */
+.pr-dialog:has(.pr-menu) > footer { margin-top: clamp(224px, 100dvh - 240px, 420px); }

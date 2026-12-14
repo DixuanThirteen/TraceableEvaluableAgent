@@ -1,4 +1,4 @@
-"""CLI for online queries and offline inspection of SQLite history."""
+"""命令行入口。在线查询 PR，或离线查看 SQLite 中的任务与事件。"""
 
 import argparse
 import asyncio
@@ -13,7 +13,8 @@ from .history import DEFAULT_DATABASE, History
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="traceable-agent", description="查询 GitHub 公开仓库的 PR 变更文件"
+        prog="traceable-agent",
+        description="查询 GitHub 公开仓库的 PR 概况、变更文件和主讨论区",
     )
     parser.add_argument(
         "--database",
@@ -24,7 +25,9 @@ def _parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", required=True)
     query = commands.add_parser("query", help="在线查询一个 PR")
     query.add_argument("--repo", required=True, help="绑定的公开仓库 owner/repo")
-    query.add_argument("question", help="例如 PR #42 改了哪些文件？")
+    query.add_argument(
+        "question", help="在问题中指定一个 PR，例如“PR #42 的主讨论区有哪些评论？”"
+    )
     commands.add_parser("history", help="列出最近 20 条任务")
     show = commands.add_parser("show", help="按任务 ID 查看完整记录（JSON）")
     show.add_argument("id")
@@ -32,26 +35,86 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def _safe_text(value: str) -> str:
+    # 评论、文件名和模型回复都可能包含终端控制字符，显示时转义，保留原始证据。
     return "".join(c if c.isprintable() else ascii(c)[1:-1] for c in value)
+
+
+def _line(text: str):
+    print(_safe_text(text))
+
+
+def _body(text: str):
+    for line in text.splitlines():
+        _line(f"  {line}")
+
+
+def _overview(pr: dict):
+    state = {"open": "开放中", "closed": "已关闭", "merged": "已合并"}.get(
+        pr["state"], "未知"
+    )
+    if pr["draft"]:
+        state += " · 草稿"
+    _line(f"PR 概况 · {pr['title']}  [{state}]  @{pr['author']}")
+    head = pr["head_repo"] or "来源仓库不可用"
+    _line(f"{head}:{pr['head_ref']} -> {pr['base_repo']}:{pr['base_ref']}")
+    _line(f"创建于 {pr['created_at']}  更新于 {pr['updated_at']}")
+    if pr["merged_at"]:
+        by = f"  合并人 @{pr['merged_by']}" if pr["merged_by"] else ""
+        _line(f"合并于 {pr['merged_at']}{by}")
+    _line(
+        f"{pr['commits']} 次提交 · {pr['changed_files']} 个文件 · "
+        f"+{pr['additions']} -{pr['deletions']} · {pr['comments']} 条主讨论区评论"
+    )
+    _body(pr["body"] or "暂无描述。")
+
+
+def _files(files: list[dict]):
+    print(f"已取得 {len(files)} 个文件")
+    for file in files:
+        name = _safe_text(file["filename"])
+        if old := file.get("previous_filename"):
+            name = f"{_safe_text(old)} -> {name}"
+        print(f"{_safe_text(file['status']):10}  {name}")
+
+
+def _comments(comments: list[dict]):
+    print(f"主讨论区 · 已取得 {len(comments)} 条评论")
+    for comment in comments:
+        date = comment["created_at"]
+        if comment["updated_at"] != date:
+            date += f"  编辑于 {comment['updated_at']}"
+        _line(f"@{comment['author']}  {date}  {comment['source_url']}")
+        _body(comment["body"])
 
 
 def _display(task: dict):
     print(f"{task['id']}  {task['status']}  {task['elapsed_ms']} ms")
-    print(_safe_text(task["detail"]))
-    # File paths and links come directly from the tool, even if summarization fails.
-    for event in reversed(task["events"]):
+    for line in task["detail"].splitlines():
+        _line(line)
+    # 每类工具只展示最近一次取得的证据。后续调用失败时，已取得的结果仍可核对。
+    # 通过结果字段识别类型，兼容旧版仅含文件列表的记录。
+    sections = {
+        "overview": ("PR 概况", _overview),
+        "files": ("变更文件", _files),
+        "comments": ("主讨论区评论", _comments),
+    }
+    results = {}
+    for event in task["events"]:
         if event["kind"] == "tool_result":
-            result = event["payload"]
-            print(result["source_url"])
-            if result["incomplete"]:
-                print("注意：结果不完整，仅展示部分变更文件。")
-            print(f"已取得 {len(result['files'])} 个文件")
-            for file in result["files"]:
-                name = _safe_text(file["filename"])
-                if old := file.get("previous_filename"):
-                    name = f"{_safe_text(old)} -> {name}"
-                print(f"{_safe_text(file['status']):10}  {name}")
-            break
+            payload = event["payload"]
+            for key in sections:
+                if key in payload:
+                    results[key] = payload
+    if not results:
+        return
+    if task["status"] != "succeeded":
+        print("任务未完成，以下为已取得的工具结果。")
+    _line(next(iter(results.values()))["source_url"])
+    for key, result in results.items():
+        label, render = sections[key]
+        if result["incomplete"]:
+            print(f"注意，结果不完整，仅展示部分{label}。")
+        render(result[key])
 
 
 def main() -> int:

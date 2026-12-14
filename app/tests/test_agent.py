@@ -1,3 +1,5 @@
+"""用可控的模型和工具响应验证调用顺序、预算与取消，执行记录写入临时 SQLite。"""
+
 import asyncio
 import json
 from contextlib import asynccontextmanager
@@ -7,6 +9,7 @@ import pytest
 
 from traceable_agent import agent
 from traceable_agent.history import History
+from traceable_agent.validation import TOOL_RESULTS
 
 REPO = "owner/repo"
 QUESTION = "PR #42 改了哪些文件？"
@@ -36,15 +39,19 @@ def call(number=42, name="list_pr_files"):
 
 @pytest.fixture
 def services(monkeypatch):
+    """分别记录模型请求和实际工具调用，便于确认违规请求在执行前已被拦截。"""
+
     @asynccontextmanager
     async def connect():
-        yield None, "mock-model", None, {}
+        yield None, "mock-model", None, [
+            {"function": {"name": name}} for name in TOOL_RESULTS
+        ]
 
     complete = AsyncMock()
     files = AsyncMock(return_value={"files": []})
     monkeypatch.setattr(agent, "connect", connect)
     monkeypatch.setattr(agent, "complete", complete)
-    monkeypatch.setattr(agent, "list_files", files)
+    monkeypatch.setattr(agent, "call_tool", files)
     return complete, files
 
 
@@ -78,6 +85,20 @@ def test_invalid_model_reply_does_not_reach_mcp(history, services, reply):
     files.assert_not_awaited()
 
 
+def test_missing_final_answer_fails_without_losing_evidence(history, services):
+    complete, files = services
+    complete.side_effect = [
+        call(),
+        {"role": "assistant", "content": "<ds_safety>internal</ds_safety>Safe"},
+    ]
+    task = asyncio.run(agent.run_query(history, REPO, QUESTION))
+    assert task["status"] == "failed"
+    assert "模型未返回查询说明" in task["detail"]
+    assert "internal" not in str(task)
+    assert any(event["kind"] == "tool_result" for event in task["events"])
+    files.assert_awaited_once()
+
+
 def test_third_tool_request_is_recorded_but_not_executed(history, services):
     complete, files = services
     complete.return_value = call()
@@ -91,6 +112,7 @@ def test_third_tool_request_is_recorded_but_not_executed(history, services):
 def test_budget_starts_at_submission_and_covers_late_model_reply(
     history, services, monkeypatch
 ):
+    # 提交时刻为 100，进入查询循环前已用 10 秒。模型恰好在总预算耗尽时返回。
     clock = 110
     monkeypatch.setattr(agent, "monotonic", lambda: clock)
     complete, files = services
@@ -117,6 +139,7 @@ def test_cancel_or_timeout_precedes_late_tool_result(
     pending = asyncio.Event()
 
     async def delayed_result(*_):
+        # 等工具真正开始后再取消，让它故意返回迟到的结果，检查终态能否保持不变。
         pending.set()
         try:
             await asyncio.sleep(10)
@@ -148,3 +171,49 @@ def test_configuration_error_is_actionable(history, monkeypatch):
     monkeypatch.delenv("LLM_API_KEY", raising=False)
     task = asyncio.run(agent.run_query(history, REPO, QUESTION))
     assert task["status"] == "failed" and "LLM_API_KEY" in task["detail"]
+
+
+def two_calls(number=42):
+    reply = call(name="get_pr_overview")
+    second = call(number, "list_pr_comments")["tool_calls"][0]
+    second["id"] = "comments"
+    reply["tool_calls"].append(second)
+    return reply
+
+
+def test_combined_tool_selection_records_both_results(history, services):
+    complete, tool = services
+    complete.side_effect = [two_calls(), {"role": "assistant", "content": "摘要"}]
+    tool.side_effect = [{"overview": {"title": "修复"}}, {"comments": []}]
+    task = asyncio.run(agent.run_query(history, REPO, "PR #42 概况和主讨论？"))
+    assert task["status"] == "succeeded"
+    assert [c.args[1] for c in tool.await_args_list] == [
+        "get_pr_overview",
+        "list_pr_comments",
+    ]
+    assert all(
+        c.args[2] == {"repository": REPO, "pr_number": 42} for c in tool.await_args_list
+    )
+    requests = [e["payload"] for e in task["events"] if e["kind"] == "model_request"]
+    assert [t["function"]["name"] for t in requests[0]["tools"]] == list(TOOL_RESULTS)
+    assert [m["tool_call_id"] for m in requests[1]["messages"][-2:]] == [
+        "id",
+        "comments",
+    ]
+    assert [e["kind"] for e in task["events"]].count("tool_result") == 2
+
+
+def test_invalid_second_call_prevents_entire_batch(history, services):
+    complete, tool = services
+    complete.return_value = two_calls(43)
+    task = asyncio.run(agent.run_query(history, REPO, QUESTION))
+    assert task["status"] == "failed"
+    tool.assert_not_awaited()
+
+
+def test_batch_cannot_exceed_remaining_budget(history, services):
+    complete, tool = services
+    complete.side_effect = [call(), two_calls()]
+    task = asyncio.run(agent.run_query(history, REPO, QUESTION))
+    assert "2 次工具执行上限" in task["detail"]
+    assert tool.await_count == 1

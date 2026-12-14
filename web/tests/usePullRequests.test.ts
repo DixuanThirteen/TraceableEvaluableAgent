@@ -124,6 +124,7 @@ it('discards a lookup even after switching away and back to the same repository'
   invoke.mockReturnValueOnce(old.promise)
   const pending = state.lookup(42)
   repository.value = 'other/project'
+  // 分两次更新模拟真实切换，最终仓库名与发起请求时完全相同。
   await nextTick()
   repository.value = repo
   await nextTick()
