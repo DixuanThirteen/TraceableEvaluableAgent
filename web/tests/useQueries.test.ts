@@ -1,0 +1,75 @@
+import { beforeEach, expect, it, vi } from 'vitest'
+import { useQueries } from '../src/useQueries'
+import type { Progress } from '../src/query'
+
+const invoke = vi.hoisted(() => vi.fn())
+vi.mock('@tauri-apps/api/core', () => ({
+  invoke,
+  Channel: class {
+    onmessage: (update: Progress) => void
+    constructor(handler: (update: Progress) => void) { this.onmessage = handler }
+  },
+}))
+
+beforeEach(() => invoke.mockReset())
+
+const attachment = { repository: 'demo/repo', number: 7 }
+
+it('requires a chat, a nonblank question and a valid attachment before querying', async () => {
+  const state = useQueries()
+  await expect(state.submit(' ', attachment, '问题')).rejects.toThrow()
+  await expect(state.submit('chat', attachment, '  ')).rejects.toThrow()
+  await expect(state.submit('chat', { ...attachment, number: 0 }, '问题')).rejects.toThrow()
+  await expect(state.submit('chat', { ...attachment, repository: 'oops' }, '问题')).rejects.toThrow()
+  expect(state.running.value).toBe(false)
+  expect(invoke).not.toHaveBeenCalled()
+})
+
+it('submits one chat query, cancels once and ignores delayed progress', async () => {
+  const state = useQueries()
+  const task = Promise.withResolvers()
+  invoke.mockReturnValueOnce(task.promise).mockResolvedValueOnce(undefined)
+  const pending = state.submit('thread', { ...attachment, repository: ' demo/repo ' }, '  改了什么？  ')
+  await expect(state.submit('other', attachment, '另一个问题')).rejects.toThrow()
+  const { onProgress } = invoke.mock.calls[0][1]
+  expect(invoke).toHaveBeenCalledWith('query_pr', {
+    threadId: 'thread', repository: 'demo/repo', prNumber: 7, question: '改了什么？', onProgress,
+  })
+  onProgress.onmessage({ task_id: 'q', kind: 'started' })
+  expect(state.progress.value?.kind).toBe('started')
+  await state.cancel()
+  await state.cancel()
+  expect(state.cancelling.value).toBe(true)
+  task.resolve({ id: 'q', status: 'cancelled' })
+  await expect(pending).resolves.toEqual({ id: 'q', status: 'cancelled' })
+  expect(state.running.value).toBe(false)
+  expect(state.cancelling.value).toBe(false)
+  onProgress.onmessage({ task_id: 'q', kind: 'tool_result' })
+  expect(state.progress.value?.kind).toBe('started')
+  expect(invoke.mock.calls.map(call => call[0])).toEqual(['query_pr', 'cancel_query'])
+})
+
+it('never applies stale cancellation errors or progress to a later chat query', async () => {
+  const state = useQueries()
+  const first = Promise.withResolvers()
+  const second = Promise.withResolvers()
+  const cancel = Promise.withResolvers()
+  invoke.mockReturnValueOnce(first.promise).mockReturnValueOnce(cancel.promise).mockReturnValueOnce(second.promise)
+  const previous = state.submit('one', attachment, '旧查询')
+  const oldChannel = invoke.mock.calls[0][1].onProgress
+  const cancelling = state.cancel()
+  first.resolve({ id: 'q1' })
+  await previous
+  const next = state.submit('two', attachment, '新查询')
+  expect(state.progress.value).toBeNull()
+  // 先让新查询报告进度，再送达旧通道的消息和取消错误，复现跨轮次乱序。
+  invoke.mock.calls[2][1].onProgress.onmessage({ task_id: 'q2', kind: 'tool_request' })
+  oldChannel.onmessage({ task_id: 'q1', kind: 'tool_result' })
+  cancel.reject('已结束')
+  await cancelling
+  expect(state.running.value).toBe(true)
+  expect(state.cancelling.value).toBe(false)
+  expect(state.progress.value).toEqual({ task_id: 'q2', kind: 'tool_request' })
+  second.resolve({ id: 'q2' })
+  await next
+})

@@ -1,0 +1,29 @@
+[project]
+name = "traceable-agent"
+version = "0.1.2"
+description = "Query public GitHub PRs through MCP and inspect local execution history"
+authors = [
+    { name = "dixuan", email = "dixuan_li@qq.com" }
+]
+requires-python = ">=3.14"
+dependencies = [
+    "mcp>=1.12,<2",
+    "openai>=3.49.0",
+]
+
+[project.scripts]
+traceable-agent = "traceable_agent.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.13.7,<0.14.0"]
+build-backend = "uv_build"
+
+[tool.ruff]
+src = ["src"]
+
+[dependency-groups]
+dev = [
+    "black>=26.12.0",
+    "pytest>=9.2.0",
+    "ruff>=0.17.7",
+]
