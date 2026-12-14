@@ -101,4 +101,4 @@ uv run --locked --project app black --check app/src app/tests
 uv run --locked --project app pytest -q app/tests
 ```
 
-[命令行验收记录](docs/development/命令行查询验收.md) · [桌面查询验收记录](docs/development/桌面查询验收.md) · [Python 应用](app/README.md) · [Rust MCP 服务](crates/mcp-server/README.md) · [项目章程](docs/development/项目章程.md) · [里程碑计划](docs/development/里程碑计划与风险清单.md)
+[命令行验收记录](docs/development/命令行查询验收.md) · [桌面查询验收记录](docs/development/桌面查询验收.md) · [Python 应用](app/README.md) · [Rust MCP 服务](crates/mcp-server/README.md)
