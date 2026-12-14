@@ -1,4 +1,4 @@
-"""Return sample PR files for the desktop communication check."""
+"""用固定的中英文路径检查桌面子进程的启动和字符编码，无需访问 GitHub。"""
 
 import json
 import platform

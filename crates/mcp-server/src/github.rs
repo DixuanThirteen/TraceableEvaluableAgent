@@ -1,3 +1,7 @@
+// 桌面 PR 选择框和 MCP 工具共用仓库校验、匿名 HTTP 客户端和错误处理。
+mod details;
+
+pub use details::VerifiedPull;
 use std::time::Duration;
 
 use reqwest::{Client, Response, StatusCode, header, redirect, retry};
@@ -14,6 +18,7 @@ pub struct PrQuery {
     pr_number: i32,
 }
 
+// 仓库名会直接拼入 API 和来源链接，两个路径段都要校验，尤其要排除 . 和 ..。
 fn validate_repository(repository: &str) -> Result<(), &'static str> {
     let Some((owner, repo)) = repository.split_once('/') else {
         return Err("仓库格式应为 owner/repo。");
@@ -63,13 +68,23 @@ struct GitHubPull {
     merged_at: Option<String>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 enum PullState {
     Open,
     Closed,
     #[serde(skip_deserializing)]
     Merged,
+}
+
+impl GitHubPull {
+    fn display_state(&self) -> PullState {
+        // GitHub 也把已合并的 PR 标为 closed，合并时间用于区分两种关闭方式。
+        match self.state {
+            PullState::Closed if self.merged_at.is_some() => PullState::Merged,
+            state => state,
+        }
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -87,10 +102,7 @@ impl TryFrom<GitHubPull> for PullRequest {
         if pull.number < 1 {
             return Err("GitHub 返回的 PR 编号无效。");
         }
-        let state = match pull.state {
-            PullState::Closed if pull.merged_at.is_some() => PullState::Merged,
-            state => state,
-        };
+        let state = pull.display_state();
         Ok(Self {
             number: pull.number,
             title: pull.title,
@@ -99,6 +111,7 @@ impl TryFrom<GitHubPull> for PullRequest {
     }
 }
 
+// 只提取文件变更证据，避免将补丁正文传给模型或写入查询历史。
 #[derive(Debug, Serialize, Deserialize)]
 struct ChangedFile {
     filename: String,
@@ -119,13 +132,14 @@ impl GitHub {
     }
 
     fn with_origin(api: String) -> Result<Self, &'static str> {
+        // 仓库发生迁移时交由用户重新确认。重试由 Agent 统一计入执行预算。
         let mut client = Client::builder()
             .user_agent(concat!("traceable-mcp-server/", env!("CARGO_PKG_VERSION")))
             .redirect(redirect::Policy::none())
             .retry(retry::never())
             .timeout(Duration::from_secs(20));
         if api.starts_with("http://") {
-            // Test requests must never leave loopback via a configured proxy.
+            // 本机模拟请求绕过系统代理，确保测试数据只发往回环地址。
             client = client.no_proxy();
         }
         Ok(Self {
@@ -135,7 +149,12 @@ impl GitHub {
     }
 
     async fn get(&self, repository: &str, suffix: &str) -> Result<Response, String> {
-        let url = format!("{}/repos/{repository}/pulls{suffix}", self.api);
+        self.get_resource(repository, &format!("pulls{suffix}"))
+            .await
+    }
+
+    async fn get_resource(&self, repository: &str, path: &str) -> Result<Response, String> {
+        let url = format!("{}/repos/{repository}/{path}", self.api);
         let response = self
             .client
             .get(url)
@@ -150,7 +169,7 @@ impl GitHub {
                 }
             })?;
         if response.status() != StatusCode::OK {
-            return Err(http_error(response.status()));
+            return Err(http_error(response.status(), response.headers()));
         }
         Ok(response)
     }
@@ -174,6 +193,7 @@ impl GitHub {
         Ok(PullRequestPage { items, has_more })
     }
 
+    // 选择框可按编号直达旧 PR，避免逐页加载整份列表。
     pub async fn get_pull_request(
         &self,
         repository: &str,
@@ -215,6 +235,7 @@ impl GitHub {
     }
 }
 
+// 只读取下一页标记，不访问响应提供的 URL。无法解码的分页头按可能有后续页处理。
 fn has_more(response: &Response) -> bool {
     response
         .headers()
@@ -224,6 +245,7 @@ fn has_more(response: &Response) -> bool {
 }
 
 fn api_origin() -> Result<String, &'static str> {
+    // 仅调试构建支持本机模拟服务，正式构建始终使用固定的 GitHub API 地址。
     #[cfg(debug_assertions)]
     if let Ok(value) = std::env::var("TRACEABLE_GITHUB_API") {
         return mock_origin(&value);
@@ -245,12 +267,43 @@ fn has_next(link: &str) -> bool {
         .any(|part| matches!(part.trim(), "rel=\"next\"" | "rel=next"))
 }
 
-fn http_error(status: StatusCode) -> String {
+fn reset_time(headers: &header::HeaderMap) -> Option<String> {
+    let seconds = headers
+        .get("x-ratelimit-reset")?
+        .to_str()
+        .ok()?
+        .parse::<i64>()
+        .ok()?;
+    if seconds <= 0 {
+        return None;
+    }
+    let reset = jiff::Timestamp::from_second(seconds).ok()?;
+    let local = jiff::tz::offset(8).to_datetime(reset);
+    Some(local.strftime("%Y-%m-%d %H:%M:%S").to_string())
+}
+
+fn http_error(status: StatusCode, headers: &header::HeaderMap) -> String {
+    // 403 也可能由访问权限引起，只有剩余额度明确为零时才提示重置时间。
+    if matches!(
+        status,
+        StatusCode::FORBIDDEN | StatusCode::TOO_MANY_REQUESTS
+    ) && headers
+        .get("x-ratelimit-remaining")
+        .is_some_and(|value| value == "0")
+    {
+        let retry = match reset_time(headers) {
+            Some(time) => format!("请在 {time}（北京时间 UTC+8）后重试。"),
+            None => "请稍后重试。".to_owned(),
+        };
+        return format!(
+            "GitHub HTTP {}：匿名 API 请求额度已用尽。{retry}",
+            status.as_u16()
+        );
+    }
     let reason = match status {
         StatusCode::NOT_FOUND => "公开仓库或 PR 不存在。",
-        StatusCode::FORBIDDEN | StatusCode::TOO_MANY_REQUESTS => {
-            "访问受限或已达到 GitHub API 速率限制。"
-        }
+        StatusCode::FORBIDDEN => "访问受限，请检查仓库是否公开或稍后重试。",
+        StatusCode::TOO_MANY_REQUESTS => "请求触发 GitHub API 速率限制，请稍后重试。",
         StatusCode::UNPROCESSABLE_ENTITY => "请检查仓库名和 PR 编号。",
         _ if status.is_redirection() => "资源已迁移，请核对仓库名。",
         _ if status.is_server_error() => "GitHub 服务暂不可用。",
@@ -267,27 +320,33 @@ mod tests {
         net::TcpListener,
     };
 
-    // One expected anonymous request, with no external network or environment changes.
     fn mock_api(path: &'static str, status: u16, more: bool, body: Value) -> GitHub {
+        mock_sequence(vec![(path, status, more, body)])
+    }
+
+    // 在本机按顺序核对匿名请求，避免依赖外网或修改并行测试共用的环境变量。
+    pub(super) fn mock_sequence(responses: Vec<(&'static str, u16, bool, Value)>) -> GitHub {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let api = format!("http://{}", listener.local_addr().unwrap());
         std::thread::spawn(move || {
-            let (mut socket, _) = listener.accept().unwrap();
-            let mut lines = BufReader::new(&socket).lines().map(Result::unwrap);
-            assert_eq!(lines.next().unwrap(), format!("GET {path} HTTP/1.1"));
-            for header in lines.take_while(|line| !line.is_empty()) {
-                assert!(!header.to_ascii_lowercase().starts_with("authorization:"));
+            for (path, status, more, body) in responses {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut lines = BufReader::new(&socket).lines().map(Result::unwrap);
+                assert_eq!(lines.next().unwrap(), format!("GET {path} HTTP/1.1"));
+                for header in lines.take_while(|line| !line.is_empty()) {
+                    assert!(!header.to_ascii_lowercase().starts_with("authorization:"));
+                }
+                let link = if more {
+                    "Link: <https://example.org/>; rel=\"next\"\r\n"
+                } else {
+                    ""
+                };
+                write!(
+                    socket,
+                    "HTTP/1.1 {status} test\r\n{link}Connection: close\r\n\r\n{body}"
+                )
+                .unwrap();
             }
-            let link = if more {
-                "Link: <https://example.org/>; rel=\"next\"\r\n"
-            } else {
-                ""
-            };
-            write!(
-                socket,
-                "HTTP/1.1 {status} test\r\n{link}Connection: close\r\n\r\n{body}"
-            )
-            .unwrap();
         });
         GitHub::with_origin(api).unwrap()
     }
@@ -407,9 +466,27 @@ mod tests {
             (StatusCode::MOVED_PERMANENTLY, "迁移"),
             (StatusCode::BAD_GATEWAY, "暂不可用"),
         ] {
-            let error = http_error(status);
+            let error = http_error(status, &header::HeaderMap::new());
             assert!(error.contains(status.as_str()) && error.contains(message));
         }
+    }
+
+    #[test]
+    fn reports_exhausted_quota_with_beijing_time_only_when_confirmed() {
+        let mut headers = header::HeaderMap::new();
+        headers.insert("x-ratelimit-remaining", "0".parse().unwrap());
+        headers.insert("x-ratelimit-reset", "1704067200".parse().unwrap());
+        for status in [StatusCode::FORBIDDEN, StatusCode::TOO_MANY_REQUESTS] {
+            let message = http_error(status, &headers);
+            assert!(message.contains("额度已用尽"));
+            assert!(message.contains("2024-01-01 08:00:00（北京时间 UTC+8）"));
+        }
+        assert!(!http_error(StatusCode::NOT_FOUND, &headers).contains("额度"));
+        headers.insert("x-ratelimit-reset", "private".parse().unwrap());
+        let error = http_error(StatusCode::FORBIDDEN, &headers);
+        assert!(error.contains("额度已用尽") && !error.contains("private"));
+        headers.insert("x-ratelimit-remaining", "10".parse().unwrap());
+        assert!(!http_error(StatusCode::FORBIDDEN, &headers).contains("额度"));
     }
 
     #[test]

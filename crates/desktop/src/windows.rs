@@ -12,15 +12,15 @@ use windows_sys::Win32::{
     UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
 };
 
-// The job also contains the MCP server spawned by Python. Windows releases
-// our non-inherited job handle even if the desktop process exits abruptly.
+// 将 Python 及其启动的 MCP 子进程放进同一作业。桌面进程即使意外退出，
+// Windows 也会关闭其持有的作业句柄，终止作业中仍在运行的进程。
 pub fn supervise(child: &Child) -> Result<OwnedHandle, String> {
     let error = "无法管理 Python 子进程。";
     let process = child.raw_handle().ok_or(error)?;
     let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
     limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-    // SAFETY: the new job is unnamed and owned here. The child and the correctly
-    // sized limits structure both remain live throughout the Win32 calls.
+    // SAFETY: 新建的匿名作业句柄由 OwnedHandle 独占。调用期间子进程句柄有效，
+    // limits 的指针和长度均取自同一个存活的结构体。
     unsafe {
         let raw = CreateJobObjectW(null(), null());
         if raw.is_null() {
@@ -43,8 +43,8 @@ pub fn supervise(child: &Child) -> Result<OwnedHandle, String> {
 
 pub fn open(url: &str) -> Result<(), String> {
     let file: Vec<_> = url.encode_utf16().chain([0]).collect();
-    // SAFETY: The canonical URL is a NUL-terminated wide string. No command
-    // interpreter, executable name, arguments or working directory are supplied.
+    // SAFETY: 调用方已按 GitHub PR 格式构造链接。以 NUL 结尾的 UTF-16 缓冲区
+    // 在调用期间有效，额外参数和工作目录均传空指针。
     let result = unsafe {
         ShellExecuteW(
             std::ptr::null_mut(),
@@ -55,6 +55,7 @@ pub fn open(url: &str) -> Result<(), String> {
             SW_SHOWNORMAL,
         )
     };
+    // ShellExecuteW 的返回值沿用 Win32 约定，只有大于 32 才表示成功。
     if result as isize <= 32 {
         return Err("无法打开浏览器，请检查默认浏览器设置。".into());
     }

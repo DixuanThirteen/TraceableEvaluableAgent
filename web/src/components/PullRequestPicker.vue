@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, toRef, useTemplateRef, watch } from 'vue'
+import { computed, nextTick, ref, toRef, useId, useTemplateRef, watch } from 'vue'
 import { Check, ChevronDown, GitMerge, GitPullRequest, GitPullRequestClosed, LoaderCircle, RefreshCw, Search } from '@lucide/vue'
 import { validPrNumber, validRepository } from '../query'
 import { usePullRequests, type PullRequest } from '../usePullRequests'
 
 const props = defineProps<{ repository: string; number: number | null; disabled: boolean }>()
+const id = useId()
 const emit = defineEmits<{ pick: [number: number] }>()
 const { items, loading, hasMore, error, load, lookup } = usePullRequests(toRef(props, 'repository'))
 const available = computed(() => validRepository(props.repository.trim()))
@@ -21,6 +22,7 @@ const states = {
 }
 
 const term = computed(() => search.value.trim().toLowerCase())
+// 标题和编号片段只筛选已加载的项目，完整编号可在确认时单独查询。
 const exact = computed(() => {
   if (!/^#?[1-9]\d{0,9}$/.test(term.value)) return null
   const value = Number(term.value.replace('#', ''))
@@ -73,11 +75,12 @@ async function chooseExact() {
   if (!number || loading.value) return
   searchInput.value?.focus()
   const item = await lookup(number)
+  // 查询期间用户仍能编辑搜索词，旧编号的响应不能替用户确认新选择。
   if (item && item.number === exact.value) choose(item)
 }
 
 function fetchPage(mode: 'refresh' | 'more') {
-  // The footer button disappears during loading. Keep focus inside the picker.
+  // 加载时翻页按钮会消失，先把焦点移回搜索框，避免失焦关闭列表。
   searchInput.value?.focus()
   active.value = -1
   void load(mode)
@@ -99,13 +102,13 @@ function confirm(event: KeyboardEvent) {
 </script>
 
 <template>
-  <div class="pr-picker" @focusout="onBlur" @keydown.esc.prevent="close">
-    <span id="pr-label">PR 编号</span>
+  <div class="pr-picker" @focusout="onBlur" @keydown.esc.prevent.stop="close">
+    <span :id="id + '-label'">PR 编号</span>
     <button ref="trigger" type="button" class="field pr-trigger"
-      aria-labelledby="pr-label pr-value" :aria-expanded="expanded" aria-haspopup="listbox"
+      :aria-labelledby="id + '-label ' + id + '-value'" :aria-expanded="expanded" aria-haspopup="listbox"
       :disabled="disabled || !available" :title="available ? '选择仓库中的 PR' : '请先填写 owner/repo'"
       @click="expanded ? close() : open()" @keydown.down.prevent="open">
-      <span id="pr-value">{{ number ? '#' + number : '选择 PR' }}</span>
+      <span :id="id + '-value'">{{ number ? '#' + number : '选择 PR' }}</span>
       <ChevronDown :size="15" />
     </button>
 
@@ -114,8 +117,8 @@ function confirm(event: KeyboardEvent) {
         <Search :size="15" />
         <input ref="searchInput" v-model="search" autocomplete="off" spellcheck="false"
           placeholder="输入编号，或筛选已加载的标题" aria-label="搜索 PR 编号或标题"
-          role="combobox" aria-expanded="true" aria-controls="pr-options" aria-autocomplete="list"
-          :aria-activedescendant="active >= 0 ? 'pr-option-' + active : undefined"
+          role="combobox" aria-expanded="true" :aria-controls="id + '-options'" aria-autocomplete="list"
+          :aria-activedescendant="active >= 0 ? id + '-option-' + active : undefined"
           @keydown.enter.prevent="confirm" @keydown.down.prevent="move(1)" @keydown.up.prevent="move(-1)" />
         <button type="button" class="icon-button" title="刷新 PR 列表" aria-label="刷新 PR 列表"
           :disabled="loading" @click="fetchPage('refresh')">
@@ -130,8 +133,8 @@ function confirm(event: KeyboardEvent) {
       <p v-else-if="!matches.length && !error && !needsLookup && !loading" class="notice">
         {{ items.length ? '已加载的 PR 中没有匹配项' : '此仓库还没有 PR' }}
       </p>
-      <div id="pr-options" ref="list" role="listbox" aria-label="选择 PR" :aria-busy="loading">
-        <button v-for="(item, index) in matches" :id="'pr-option-' + index" :key="item.number"
+      <div :id="id + '-options'" ref="list" role="listbox" aria-label="选择 PR" :aria-busy="loading">
+        <button v-for="(item, index) in matches" :id="id + '-option-' + index" :key="item.number"
           type="button" role="option" tabindex="-1" :aria-selected="item.number === number"
           :class="{ highlighted: index === active }" :title="item.title"
           @mousedown.prevent @click="choose(item)">
@@ -189,4 +192,6 @@ footer button:hover { text-decoration: underline; }
 @media (max-width: 1050px) {
   .pr-menu { top: calc(50% - 1px); left: auto; right: 0; width: min(480px, 100%); }
 }
+.attachment-fields .pr-menu { top: calc(100% + 6px); left: 0; right: 0; width: 100%; }
+.attachment-fields [role=listbox] { max-height: clamp(100px, 100dvh - 390px, 280px); }
 </style>

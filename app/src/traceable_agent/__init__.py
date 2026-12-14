@@ -1,1 +1,1 @@
-"""Agent for read-only GitHub PR queries."""
+"""为命令行和桌面端提供只读 GitHub PR 查询与本地执行记录。"""

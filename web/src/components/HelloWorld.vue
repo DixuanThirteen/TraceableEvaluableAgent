@@ -1,4 +1,5 @@
 <script setup lang="ts">
+// Vite 自带的热更新示例。实际工作台由 main.ts 挂载 App.vue，不依赖这个计数器。
 import { ref } from 'vue'
 import heroImg from '../assets/hero.png'
 import viteLogo from '../assets/vite.svg'

@@ -1,3 +1,4 @@
+// 每次请求单独启动 Python。PR 查询使用双向管道，普通对话只交换一次 JSON。
 use std::{
     path::Path,
     process::Stdio,
@@ -29,6 +30,7 @@ pub enum Signal {
 pub struct Queries(Mutex<Option<watch::Sender<Signal>>>);
 
 impl Queries {
+    // 只在检查和替换发送端时加锁。接收端随查询任务释放，取消期间仍占用查询名额。
     fn begin(&self) -> Result<watch::Receiver<Signal>, String> {
         let mut active = self.0.lock().map_err(|_| IO_ERROR)?;
         if active.as_ref().is_some_and(|sender| !sender.is_closed()) {
@@ -71,6 +73,7 @@ fn python() -> Command {
     let mut command = Command::new(root.join(path));
     #[cfg(windows)]
     command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+    // 只向界面转发协议里的错误消息，避免把 Python 异常堆栈和请求上下文暴露给用户。
     command
         .args(["-I", "-X", "utf8"])
         .stdin(Stdio::piped())
@@ -84,6 +87,7 @@ async fn receive(
     output: impl AsyncBufRead + Unpin,
     progress: impl Fn(Progress) -> Result<(), &'static str>,
 ) -> Result<Value, String> {
+    // 每行一条消息。进度走 Tauri Channel，结果或错误用于结束本次命令。
     let mut lines = output.lines();
     loop {
         let line = lines
@@ -100,8 +104,8 @@ async fn receive(
 }
 
 async fn control(mut stdin: impl AsyncWrite + Unpin, signals: &mut watch::Receiver<Signal>) {
-    // Keep stdin open after cancel so Python can finish recording that state.
-    // EOF without a cancellation tells Python the desktop disconnected.
+    // 主动取消时写入控制消息，保持管道打开，等待 Python 保存并返回终态。
+    // 关闭窗口时直接释放写端，Python 通过 EOF 识别连接中断。
     while signals.changed().await.is_ok() {
         if *signals.borrow() == Signal::Close
             || stdin.write_all(b"{\"action\":\"cancel\"}\n").await.is_err()
@@ -132,7 +136,7 @@ async fn exchange(
     query: Option<(&Queries, Instant)>,
     progress: impl Fn(Progress) -> Result<(), &'static str>,
 ) -> Result<Value, String> {
-    // The receiver reserves the query slot, including startup and shutdown.
+    // 历史、会话和工具清单请求可与查询并行，只有 PR 查询需要注册取消通道。
     let mut signals = query.map(|(queries, _)| queries.begin()).transpose()?;
     let mut child = command.spawn().map_err(|_| START_ERROR)?;
     #[cfg(windows)]
@@ -140,6 +144,8 @@ async fn exchange(
     let mut stdin = child.stdin.take().ok_or(IO_ERROR)?;
     let stdout = child.stdout.take().ok_or(IO_ERROR)?;
     if let Some((_, start)) = query {
+        // 两个进程无法直接交换 Instant。提交时间让 Python 把解释器启动也计入预算，
+        // 已耗时则提供一个不受系统时钟回拨影响的下限。
         let elapsed = start.elapsed();
         request["elapsed_ms"] = json!(elapsed.as_millis());
         if let Ok(now) = SystemTime::now().duration_since(UNIX_EPOCH) {
@@ -147,8 +153,7 @@ async fn exchange(
         }
     }
 
-    // Python records the 60 s terminal state itself. Allow a short additional
-    // window for flushing SQLite and closing MCP, then reap any stuck process.
+    // Python 负责在 60 秒时记录超时。桌面端额外留 5 秒给 SQLite 落盘和 MCP 退出。
     let limit = if query.is_some() { 65 } else { 15 };
     timeout(Duration::from_secs(limit), async {
         stdin
@@ -159,6 +164,7 @@ async fn exchange(
         let reply = receive(BufReader::new(stdout), progress);
         tokio::pin!(reply);
         let result = if let Some(signals) = &mut signals {
+            // 控制通道先关闭时，继续读取同一个响应，保留已经读到的进度和最后一条消息。
             tokio::select! {
                 result = &mut reply => result,
                 () = control(stdin, signals) => reply.await,
@@ -177,14 +183,14 @@ async fn exchange(
     .map_err(|_| "Python 服务未及时退出，请刷新历史记录。".to_string())?
 }
 
-pub async fn chat(prompt: String) -> Result<Value, String> {
+pub async fn chat(prompt: String, thread_id: String) -> Result<Value, String> {
     let mut child = python()
         .args(["-m", "traceable_agent.llm_chat"])
         .spawn()
         .map_err(|_| START_ERROR)?;
     #[cfg(windows)]
     let _job = crate::windows::supervise(&child)?;
-    let request = json!({"prompt": prompt}).to_string();
+    let request = json!({"prompt": prompt, "thread_id": thread_id}).to_string();
     timeout(Duration::from_secs(60), async {
         let mut stdin = child.stdin.take().ok_or(IO_ERROR)?;
         stdin
@@ -211,6 +217,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires uv sync --locked in app"]
     async fn cancels_and_disconnects_real_python_queries() {
+        // 只替换联网查询，保留真实的进程通信和内存数据库，以区分取消与断开连接。
         let script = r#"
 import asyncio
 from pathlib import Path

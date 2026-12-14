@@ -1,3 +1,5 @@
+"""通过独立连接和真实子进程验证 SQLite 记录的持久化、终态保护与凭据脱敏。"""
+
 import subprocess
 import sys
 from datetime import UTC, datetime
@@ -65,6 +67,7 @@ def test_late_result_cannot_change_terminal_task(tmp_path, status):
 
 def test_recover_only_dead_process_preserving_committed_events(tmp_path):
     path = tmp_path / "history.sqlite"
+    # os._exit 跳过上下文清理，留下已提交事件和运行中任务。父进程的任务应继续运行。
     child = """
 import os
 import sys
@@ -91,6 +94,7 @@ with History(Path(sys.argv[1])) as history:
 
 
 def test_no_credentials_in_saved_text_or_nested_payload(tmp_path, monkeypatch):
+    # 引号和反斜杠在 JSON 编码后会转义，若只在序列化后替换明文就会漏掉密钥。
     secret = 'fake-credential-"\\secret'
     monkeypatch.setenv("LLM_API_KEY", secret)
     path = tmp_path / "history.sqlite"
