@@ -8,6 +8,8 @@ from pathlib import Path
 from typing import Self
 from uuid import uuid4
 
+DEFAULT_DATABASE = Path(__file__).resolve().parents[3] / "data/local/history.sqlite3"
+
 _SCHEMA = """
 PRAGMA foreign_keys = ON;
 CREATE TABLE IF NOT EXISTS sessions (

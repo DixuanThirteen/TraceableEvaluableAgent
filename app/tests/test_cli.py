@@ -5,6 +5,7 @@ import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
 
+import mcp
 import pytest
 
 from traceable_agent import cli, services
@@ -92,13 +93,13 @@ def apis(monkeypatch):
         monkeypatch.setenv("LLM_BASE_URL", url + "/v1")
         monkeypatch.setenv("LLM_MODEL", "mock-model")
         monkeypatch.setenv("NO_PROXY", "127.0.0.1")
-        stdio = services.stdio_client
+        stdio = mcp.stdio_client
 
         def local_stdio(params):
             params.env = {"TRACEABLE_GITHUB_API": url}
             return stdio(params)
 
-        monkeypatch.setattr(services, "stdio_client", local_stdio)
+        monkeypatch.setattr(mcp, "stdio_client", local_stdio)
         thread = Thread(target=server.serve_forever)
         thread.start()
         try:

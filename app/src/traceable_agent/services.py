@@ -4,12 +4,12 @@ import json
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-from mcp import ClientSession, StdioServerParameters, stdio_client
-from openai import APIConnectionError, APIStatusError, APITimeoutError, AsyncOpenAI
-
-from .llm_chat import model_config
 from .validation import TOOL_NAME
+
+if TYPE_CHECKING:
+    from mcp import ClientSession
 
 ROOT = Path(__file__).resolve().parents[3]
 SERVER = (
@@ -26,6 +26,12 @@ class QueryError(Exception):
 
 @asynccontextmanager
 async def connect():
+    # Start and validate the task before loading the two SDKs in a new process.
+    from mcp import ClientSession, StdioServerParameters, stdio_client
+    from openai import AsyncOpenAI
+
+    from .llm_chat import model_config
+
     try:
         key, url, model = model_config()
     except RuntimeError as error:
@@ -65,6 +71,8 @@ async def connect():
 
 
 async def complete(client, request: dict) -> dict:
+    from openai import APIConnectionError, APIStatusError, APITimeoutError
+
     try:
         reply = await client.chat.completions.create(**request)
     except APITimeoutError as error:

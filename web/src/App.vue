@@ -1,163 +1,163 @@
 <script setup lang="ts">
-import { nextTick, ref, useTemplateRef } from 'vue'
+import { computed, nextTick, onMounted, ref, useTemplateRef } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
+import {
+  ArrowRight, BookMarked, Check, ChevronRight, CircleAlert, Clock3, GitPullRequest,
+  History, Info, LoaderCircle, MessageSquare, PanelLeft, Plus, RefreshCw, Search, Square,
+} from '@lucide/vue'
+import ChatView from './components/ChatView.vue'
+import QueryResult from './components/QueryResult.vue'
+import { eventLabel, formatTime, statusLabel } from './query'
+import { useQueries } from './useQueries'
 
-interface AppInfo {
-  name: string
-  version: string
-}
+const {
+  repository, question, records, selected, selectedId, refreshing, loadingId,
+  running, cancelling, progress, error, historyError, canQuery,
+  submit, cancel, reset, inspect, refresh,
+} = useQueries()
 
-interface Message {
-  role: 'user' | 'assistant' | 'error'
-  text: string
-}
+const chat = ref(false)
+const collapsed = ref(window.innerWidth <= 730)
+const showInfo = ref(false)
+const appInfo = ref('')
+const input = useTemplateRef('questionInput')
+const example = 'PR #11914 改了哪些文件？'
+const phase = computed(() => {
+  if (cancelling.value) return '正在取消查询'
+  const last = progress.value.at(-1)?.kind
+  if (!last) return '正在启动查询'
+  if (last === 'tool_request') return '正在从 GitHub 获取文件'
+  if (progress.value.some(p => p.kind === 'tool_result')) return '正在生成摘要'
+  if (last === 'model_request') return '正在等待模型选择工具'
+  return eventLabel[last] ?? '正在处理'
+})
 
-const appInfo = ref<AppInfo | null>(null)
-const infoOpen = ref(false)
-const infoLoading = ref(false)
-const infoError = ref('')
+onMounted(() => {
+  void refresh(true)
+  void invoke<{ name: string; version: string }>('get_app_info')
+    .then(info => { appInfo.value = info.name + ' · v' + info.version })
+    .catch(reason => { appInfo.value = String(reason) })
+})
 
-async function toggleAppInfo() {
-  infoOpen.value = !infoOpen.value
-  if (!infoOpen.value || infoLoading.value) return
-
-  infoLoading.value = true
-  infoError.value = ''
-
-  try {
-    appInfo.value = await invoke<AppInfo>('get_app_info')
-  } catch (error) {
-    infoError.value = String(error)
-  } finally {
-    infoLoading.value = false
+function newQuery(fillExample = false) {
+  reset()
+  if (fillExample) {
+    repository.value = 'octocat/Hello-World'
+    question.value = example
   }
+  void nextTick(() => input.value?.select())
 }
 
-const messages = ref<Message[]>([])
-const llmPrompt = ref('')
-const llmLoading = ref(false)
-const conversation = useTemplateRef('conversation')
-
-async function scrollToLatest() {
-  await nextTick()
-  const region = conversation.value
-  if (region) region.scrollTop = region.scrollHeight
-}
-
-async function sendToLlm() {
-  const prompt = llmPrompt.value.trim()
-  if (!prompt || llmLoading.value) return
-
-  messages.value.push({ role: 'user', text: prompt })
-  llmPrompt.value = ''
-  llmLoading.value = true
-  void scrollToLatest()
-
-  try {
-    const reply = await invoke<{ answer: string }>('ask_llm', { prompt })
-    messages.value.push({ role: 'assistant', text: reply.answer })
-  } catch (error) {
-    messages.value.push({ role: 'error', text: String(error) })
-  } finally {
-    llmLoading.value = false
-    void scrollToLatest()
-  }
-}
-
-function handleEnter(event: KeyboardEvent) {
-  if (event.shiftKey || event.isComposing || event.keyCode === 229) return
-  event.preventDefault()
-  void sendToLlm()
+function openHistory(id: string) {
+  chat.value = false
+  if (window.innerWidth <= 730) collapsed.value = true
+  void inspect(id)
 }
 </script>
 
 <template>
-  <div class="desktop">
-    <aside class="rail" aria-label="应用">
-      <div class="rail-mark" aria-hidden="true"><span class="chat-icon"></span></div>
-
-      <div class="info-control" @keydown.esc="infoOpen = false">
-        <button
-          class="info-button"
-          type="button"
-          title="获取应用信息"
-          aria-label="获取应用信息"
-          aria-controls="app-info"
-          :aria-expanded="infoOpen"
-          @click="toggleAppInfo"
-        >
-          <span class="info-icon" aria-hidden="true">i</span>
+  <div class="desktop" :class="{ collapsed }">
+    <aside class="sidebar">
+      <div class="brand">
+        <span class="brand-icon"><GitPullRequest :size="20" /></span>
+        <strong>Trace Agent</strong>
+      </div>
+      <nav aria-label="工作区">
+        <button :class="{ active: !chat }" title="PR 查询" @click="chat = false">
+          <GitPullRequest /> <span>PR 查询</span>
+          <LoaderCircle v-if="running" class="spin trailing" />
         </button>
-
-        <section v-show="infoOpen" id="app-info" class="info-panel" aria-label="应用信息">
-          <h2>应用信息</h2>
-          <p v-if="infoLoading" role="status">正在获取…</p>
-          <p v-else-if="infoError" class="error-text" role="alert">{{ infoError }}</p>
-          <dl v-else-if="appInfo">
-            <dt>名称</dt>
-            <dd>{{ appInfo.name }}</dd>
-            <dt>版本</dt>
-            <dd>{{ appInfo.version }}</dd>
-          </dl>
-        </section>
+        <button :class="{ active: chat }" title="模型问答" @click="chat = true">
+          <MessageSquare /> <span>模型问答</span>
+        </button>
+      </nav>
+      <section class="recent">
+        <header>
+          <History :size="15" /> 最近查询
+          <button class="icon-button trailing" title="刷新历史" aria-label="刷新历史"
+            :disabled="refreshing || running" @click="refresh()">
+            <RefreshCw :size="14" :class="{ spin: refreshing }" />
+          </button>
+        </header>
+        <p v-if="historyError" role="alert" class="error-text">{{ historyError }}</p>
+        <p v-else-if="!records.length" class="muted">{{ refreshing ? '读取中…' : '还没有查询记录' }}</p>
+        <div class="history-list">
+          <button v-for="row in records" :key="row.id" :disabled="running"
+            :class="{ chosen: !chat && row.id === selectedId }"
+            :title="row.repository + ' · ' + row.question + ' · ' + statusLabel[row.status] + ' · ' + row.id"
+            @click="openHistory(row.id)">
+            <span class="history-question"><i :class="['dot', row.status]"></i>{{ row.question }}</span>
+            <span class="history-meta">
+              <span>{{ row.repository }}</span>
+              <time>{{ formatTime(row.started_at) }}</time>
+            </span>
+          </button>
+        </div>
+      </section>
+      <div class="about">
+        <button title="应用信息" :aria-expanded="showInfo" @click="showInfo = !showInfo">
+          <Info :size="16" /> <span>应用信息</span>
+        </button>
+        <p v-if="showInfo">{{ appInfo }}</p>
       </div>
     </aside>
 
     <main class="workspace">
       <header class="workspace-header">
-        <span class="chat-icon" aria-hidden="true"></span>
-        <h1>模型问答</h1>
+        <button class="icon-button" :title="collapsed ? '展开侧栏' : '收起侧栏'"
+          aria-label="切换侧栏" @click="collapsed = !collapsed"><PanelLeft :size="17" /></button>
+        <div class="divider"></div>
+        <h1>{{ chat ? '模型问答' : 'PR 变更文件' }}</h1>
+        <button v-if="!chat" class="secondary trailing" :disabled="running" @click="newQuery()">
+          <Plus :size="16" />新查询
+        </button>
       </header>
-
-      <div ref="conversation" class="conversation" role="log" aria-label="对话消息">
-        <div v-if="!messages.length" class="empty-state">
-          <p>有什么想问的？</p>
-        </div>
-
-        <div v-else class="message-list">
-          <article
-            v-for="(message, index) in messages"
-            :key="index"
-            class="message"
-            :class="'message--' + message.role"
-          >
-            <p v-if="message.role === 'error'" role="alert">发送失败。{{ message.text }}</p>
-            <p v-else :aria-label="message.role === 'user' ? '你的问题' : '模型回复'">
-              {{ message.text }}
-            </p>
-          </article>
-
-          <p v-if="llmLoading" class="pending" role="status">
-            <span aria-hidden="true"></span>
-            正在等待模型回复
-          </p>
-        </div>
-      </div>
-
-      <div class="composer-area">
-        <form class="composer" @submit.prevent="sendToLlm">
-          <textarea
-            v-model="llmPrompt"
-            aria-label="你的问题"
-            rows="2"
-            placeholder="输入你的问题…"
-            @keydown.enter="handleEnter"
-          ></textarea>
-
-          <div class="composer-actions">
-            <span class="keyboard-hint">Shift + Enter 换行</span>
-            <button
-              class="send-button"
-              type="submit"
-              aria-label="发送"
-              title="发送"
-              :disabled="llmLoading || !llmPrompt.trim()"
-            >
-              <span v-if="llmLoading" class="spinner" aria-hidden="true"></span>
-              <span v-else class="send-arrow" aria-hidden="true"></span>
-            </button>
-          </div>
+      <ChatView v-show="chat" />
+      <div v-show="!chat" class="work-area">
+        <form class="query-form" @submit.prevent="submit">
+          <label>
+            GitHub 公开仓库
+            <span class="field">
+              <BookMarked :size="16" />
+              <input v-model="repository" placeholder="owner/repo" autocomplete="off"
+                :disabled="running || !!loadingId" spellcheck="false" required />
+            </span>
+          </label>
+          <label>
+            查询问题
+            <span class="field">
+              <input ref="questionInput" v-model="question" :placeholder="example"
+                :disabled="running || !!loadingId" autocomplete="off" required />
+            </span>
+          </label>
+          <button v-if="running" type="button" class="secondary" :disabled="cancelling" @click="cancel">
+            <Square :size="14" />{{ cancelling ? '取消中' : '取消' }}
+          </button>
+          <button v-else class="primary" type="submit" :disabled="!canQuery">
+            <Search :size="16" />查询
+          </button>
         </form>
+        <p v-if="error" role="alert" class="error-text"><CircleAlert :size="16" />{{ error }}</p>
+        <section v-if="running" class="progress surface" role="status">
+          <h2><LoaderCircle class="spin" :size="19" />{{ phase }}</h2>
+          <div class="steps">
+            <template v-for="(step, index) in progress" :key="index">
+              <ChevronRight v-if="index" :size="13" />
+              <span><Check :size="14" />{{ eventLabel[step.kind] ?? step.kind }}</span>
+            </template>
+          </div>
+        </section>
+        <div v-else-if="loadingId || (refreshing && !records.length && !selected)" class="placeholder">
+          <LoaderCircle class="spin" />正在读取记录…
+        </div>
+        <QueryResult v-else-if="selected" :key="selected.id" :task="selected" />
+        <div v-else-if="!error" class="placeholder">
+          <span class="empty-icon"><GitPullRequest :size="30" /></span>
+          <h2>查询一个 PR 的变更文件</h2>
+          <p>填写仓库，在问题中指定一个 PR 编号。</p>
+          <button class="example" @click="newQuery(true)">{{ example }}<ArrowRight :size="15" /></button>
+          <span class="hint"><Clock3 :size="13" />查询记录保存在本机</span>
+        </div>
       </div>
     </main>
   </div>

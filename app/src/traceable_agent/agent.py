@@ -1,7 +1,8 @@
-"""The PR query loop shared by command-line and future desktop clients."""
+"""The PR query loop shared by command-line and desktop clients."""
 
 import asyncio
 import json
+from collections.abc import Callable
 from time import monotonic
 
 from .history import History
@@ -10,6 +11,7 @@ from .validation import TOOL_NAME, extract_pr, validate_call, validate_repositor
 
 TIME_LIMIT = 60
 TOOL_LIMIT = 2
+Progress = Callable[[str, str], None]
 INSTRUCTIONS = (
     "你只能查询当前已绑定的公开仓库的 PR 变更文件。"
     "对于文件查询，从用户问题提取编号并调用工具。每次只能请求一次调用。"
@@ -19,10 +21,19 @@ INSTRUCTIONS = (
 
 
 class Run:
-    def __init__(self, history: History, task_id: str, started: float):
+    def __init__(
+        self,
+        history: History,
+        task_id: str,
+        started: float,
+        progress: Progress | None = None,
+    ):
         self.history = history
         self.task_id = task_id
         self.started = self.last = started
+        self.progress = progress
+        if progress:
+            progress(task_id, "started")
 
     def record(self, kind: str, payload: dict):
         now = monotonic()
@@ -32,6 +43,8 @@ class Run:
         if not self.history.event(self.task_id, kind, payload, elapsed):
             raise asyncio.CancelledError
         self.last = now
+        if self.progress:
+            self.progress(self.task_id, kind)
 
     def finish(self, status: str, detail: str):
         elapsed = round((monotonic() - self.started) * 1000)
@@ -120,14 +133,19 @@ def _failure(error: Exception) -> str:
 
 
 async def run_query(
-    history: History, repository: str, question: str, *, started: float | None = None
+    history: History,
+    repository: str,
+    question: str,
+    *,
+    started: float | None = None,
+    progress: Progress | None = None,
 ) -> dict:
     if started is None:
         started = monotonic()
     # Bind once, before contacting the model. History is a redacted copy.
     repository = validate_repository(repository)
     task_id = history.start(repository, question)
-    run = Run(history, task_id, started)
+    run = Run(history, task_id, started, progress)
     worker = asyncio.create_task(_query(run, question))
     try:
         remaining = TIME_LIMIT - (monotonic() - started)

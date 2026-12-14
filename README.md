@@ -1,8 +1,8 @@
 # TraceableEvaluableAgent
 
-命令行已支持查询单个 GitHub 公开仓库中一个 PR 的变更文件。模型选择工具并提取 PR 编号，Python 核对编号并注入会话绑定的仓库，Rust 工具通过 MCP stdio 返回 GitHub 文件列表及来源。执行记录保存在本地 SQLite。
+Windows 桌面工作台和命令行都能查询公开 GitHub PR 的变更文件。模型选择工具并提取 PR 编号，Python 核对编号并注入会话绑定的仓库，Rust 工具通过 MCP stdio 返回 GitHub 文件列表及来源。两个入口共用本地 SQLite 执行记录。
 
-这是[实施计划](docs/development/技术方案与工程规范.md)的第一步。当前 Vue / Tauri 桌面原型仍使用单轮对话，下一步接入同一套查询与历史功能。
+桌面开发版支持实时进度、取消、结果核对和历史查询。原有单轮聊天仍可从“模型问答”进入。可查阅[桌面查询验收记录](docs/development/桌面查询验收.md)。
 
 ## 在 Windows 上运行
 
@@ -35,7 +35,7 @@ uv run --locked --project app --env-file .env traceable-agent query --repo octoc
 
 ## 启动桌面开发版
 
-桌面窗口目前支持模型问答。PR 查询和历史记录请使用上面的命令行入口。Windows 上还需 Node.js 24、npm 和 WebView2。首次运行时在仓库根目录执行 `npm.cmd --prefix web ci` 安装前端依赖。
+先按上文构建 MCP 服务、同步 Python 环境并配置模型。桌面版还需 Node.js 24、npm 和 WebView2。首次运行或更新前端依赖后，在仓库根目录执行 `npm.cmd --prefix web ci`。
 
 双击 [scripts/start-desktop.cmd](scripts/start-desktop.cmd)，或在仓库根目录运行以下命令。首次编译可能需要几分钟。
 
@@ -44,6 +44,10 @@ uv run --locked --project app --env-file .env traceable-agent query --repo octoc
 ```
 
 脚本会读取本地 `.env`（如有），并通过 Tauri 启动 Vite。两者共用 [tauri.conf.json](crates/desktop/tauri.conf.json) 中的 `build.devUrl`。如本机端口冲突，请将此处的端口改为空闲端口，然后重启开发版。
+
+1. 进入“PR 查询”，输入仓库 `octocat/Hello-World` 和问题“PR #11914 改了哪些文件？”，点击“查询”或按回车。运行中可点击“取消”。
+2. 在“变更文件”中核对文件路径和改动类型。点击来源链接可在浏览器打开 GitHub。文件超过 5 个时可按新旧路径筛选。
+3. 点击“执行记录”展开各步请求、参数、结果和耗时。侧栏显示最近 50 次查询，点击记录即可查看，不会重新调用模型。使用命令行查询后可点击侧栏刷新。
 
 ## 查看历史
 
@@ -65,6 +69,9 @@ uv run --locked --project app traceable-agent show $taskId
 cargo fmt --all -- --check
 cargo clippy --locked --workspace --all-targets
 cargo test --locked --workspace
+cargo test --locked -p traceable-desktop -- --ignored
+npm.cmd --prefix web test
+npm.cmd --prefix web run build
 uv run --locked --project app ruff check app
 uv run --locked --project app black --check app/src app/tests
 uv run --locked --project app pytest -q app/tests
