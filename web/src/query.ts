@@ -53,13 +53,30 @@ export const fileLabel: Record<string, string> = {
   copied: '复制', changed: '变更', unchanged: '未变更',
 }
 
+// Match the repository and PR number limits in traceable_agent/validation.py.
+export function validRepository(value: string): boolean {
+  const [owner, repo, extra] = value.split('/')
+  return extra === undefined && !!repo && owner.length <= 39 &&
+    /^[a-z0-9]+(?:-[a-z0-9]+)*$/i.test(owner) &&
+    /^[a-z0-9._-]{1,100}$/i.test(repo) && repo !== '.' && repo !== '..'
+}
+
+export function validPrNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 2_147_483_647
+}
+
+export function validatedNumber(task: Task): number | null {
+  const pr = task.events.find(item => item.kind === 'validated')?.payload.pr_number
+  return validPrNumber(pr) ? pr : null
+}
+
 export function evidenceFor(task: Task): Evidence | null {
   const event = task.events.filter(item => item.kind === 'tool_result').at(-1)
   if (!event) return null
   const data = event.payload
-  const pr = task.events.find(item => item.kind === 'validated')?.payload.pr_number
+  const pr = validatedNumber(task)
   if (
-    typeof pr !== 'number' || !Number.isSafeInteger(pr) || pr < 1 ||
+    pr === null ||
     data.pr_number !== pr ||
     typeof data.repository !== 'string' ||
     data.repository.toLowerCase() !== task.repository.toLowerCase() ||

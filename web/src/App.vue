@@ -2,26 +2,26 @@
 import { computed, nextTick, onMounted, ref, useTemplateRef } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import {
-  ArrowRight, BookMarked, Check, ChevronRight, CircleAlert, Clock3, GitPullRequest,
+  BookMarked, Check, ChevronRight, CircleAlert, Clock3, GitPullRequest,
   History, Info, LoaderCircle, MessageSquare, PanelLeft, Plus, RefreshCw, Search, Square,
 } from '@lucide/vue'
 import ChatView from './components/ChatView.vue'
 import QueryResult from './components/QueryResult.vue'
+import PullRequestPicker from './components/PullRequestPicker.vue'
 import { eventLabel, formatTime, statusLabel } from './query'
 import { useQueries } from './useQueries'
 
 const {
   repository, question, records, selected, selectedId, refreshing, loadingId,
   running, cancelling, progress, error, historyError, canQuery,
-  submit, cancel, reset, inspect, refresh,
+  submit, cancel, reset, inspect, refresh, prNumber, changeRepository, pickPullRequest,
 } = useQueries()
 
 const chat = ref(false)
 const collapsed = ref(window.innerWidth <= 730)
 const showInfo = ref(false)
 const appInfo = ref('')
-const input = useTemplateRef('questionInput')
-const example = 'PR #11914 改了哪些文件？'
+const questionInput = useTemplateRef('questionInput')
 const phase = computed(() => {
   if (cancelling.value) return '正在取消查询'
   const last = progress.value.at(-1)?.kind
@@ -33,19 +33,15 @@ const phase = computed(() => {
 })
 
 onMounted(() => {
-  void refresh(true)
+  void refresh()
   void invoke<{ name: string; version: string }>('get_app_info')
     .then(info => { appInfo.value = info.name + ' · v' + info.version })
     .catch(reason => { appInfo.value = String(reason) })
 })
 
-function newQuery(fillExample = false) {
-  reset()
-  if (fillExample) {
-    repository.value = 'octocat/Hello-World'
-    question.value = example
-  }
-  void nextTick(() => input.value?.select())
+function selectPr(number: number) {
+  pickPullRequest(number)
+  void nextTick(() => questionInput.value?.focus())
 }
 
 function openHistory(id: string) {
@@ -108,7 +104,7 @@ function openHistory(id: string) {
           aria-label="切换侧栏" @click="collapsed = !collapsed"><PanelLeft :size="17" /></button>
         <div class="divider"></div>
         <h1>{{ chat ? '模型问答' : 'PR 变更文件' }}</h1>
-        <button v-if="!chat" class="secondary trailing" :disabled="running" @click="newQuery()">
+        <button v-if="!chat" class="secondary trailing" :disabled="running" @click="reset">
           <Plus :size="16" />新查询
         </button>
       </header>
@@ -119,14 +115,17 @@ function openHistory(id: string) {
             GitHub 公开仓库
             <span class="field">
               <BookMarked :size="16" />
-              <input v-model="repository" placeholder="owner/repo" autocomplete="off"
+              <input :value="repository" placeholder="owner/repo" autocomplete="off"
+                @input="changeRepository(($event.target as HTMLInputElement).value)"
                 :disabled="running || !!loadingId" spellcheck="false" required />
             </span>
           </label>
+          <PullRequestPicker :repository="repository" :number="prNumber"
+            :disabled="running || !!loadingId || chat" @pick="selectPr" />
           <label>
             查询问题
             <span class="field">
-              <input ref="questionInput" v-model="question" :placeholder="example"
+              <input ref="questionInput" v-model="question" placeholder="请输入问题"
                 :disabled="running || !!loadingId" autocomplete="off" required />
             </span>
           </label>
@@ -153,9 +152,9 @@ function openHistory(id: string) {
         <QueryResult v-else-if="selected" :key="selected.id" :task="selected" />
         <div v-else-if="!error" class="placeholder">
           <span class="empty-icon"><GitPullRequest :size="30" /></span>
-          <h2>查询一个 PR 的变更文件</h2>
-          <p>填写仓库，在问题中指定一个 PR 编号。</p>
-          <button class="example" @click="newQuery(true)">{{ example }}<ArrowRight :size="15" /></button>
+          <h2>{{ prNumber ? 'PR #' + prNumber : '查询一个 PR 的变更文件' }}</h2>
+          <p v-if="prNumber">输入问题后，点击“查询”或按回车。无需再写 PR 编号。</p>
+          <p v-else>填写仓库，选择 PR 编号，然后输入你的问题。</p>
           <span class="hint"><Clock3 :size="13" />查询记录保存在本机</span>
         </div>
       </div>

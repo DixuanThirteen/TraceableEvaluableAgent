@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use reqwest::{Client, StatusCode, header, redirect, retry};
+use reqwest::{Client, Response, StatusCode, header, redirect, retry};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -14,30 +14,88 @@ pub struct PrQuery {
     pr_number: i32,
 }
 
-impl PrQuery {
-    fn validate(&self) -> Result<(), &'static str> {
-        if self.pr_number < 1 {
-            return Err("PR 编号必须为正整数。");
+fn validate_repository(repository: &str) -> Result<(), &'static str> {
+    let Some((owner, repo)) = repository.split_once('/') else {
+        return Err("仓库格式应为 owner/repo。");
+    };
+    if !(1..=39).contains(&owner.len())
+        || owner.starts_with('-')
+        || owner.ends_with('-')
+        || owner.contains("--")
+        || !owner
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'-')
+        || !(1..=100).contains(&repo.len())
+        || matches!(repo, "." | "..")
+        || !repo
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"-._".contains(&c))
+    {
+        return Err("GitHub 仓库名称无效。");
+    }
+    Ok(())
+}
+
+fn validate_pr(repository: &str, number: i32) -> Result<(), &'static str> {
+    validate_repository(repository)?;
+    if number < 1 {
+        return Err("PR 编号必须为正整数。");
+    }
+    Ok(())
+}
+
+pub fn pr_url(repository: &str, number: i32) -> Result<String, &'static str> {
+    validate_pr(repository, number)?;
+    Ok(format!("https://github.com/{repository}/pull/{number}"))
+}
+
+#[derive(Serialize)]
+pub struct PullRequestPage {
+    items: Vec<PullRequest>,
+    has_more: bool,
+}
+
+#[derive(Deserialize)]
+struct GitHubPull {
+    number: i32,
+    title: String,
+    state: PullState,
+    merged_at: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum PullState {
+    Open,
+    Closed,
+    #[serde(skip_deserializing)]
+    Merged,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(try_from = "GitHubPull")]
+pub struct PullRequest {
+    number: i32,
+    title: String,
+    state: PullState,
+}
+
+impl TryFrom<GitHubPull> for PullRequest {
+    type Error = &'static str;
+
+    fn try_from(pull: GitHubPull) -> Result<Self, Self::Error> {
+        if pull.number < 1 {
+            return Err("GitHub 返回的 PR 编号无效。");
         }
-        let Some((owner, repo)) = self.repository.split_once('/') else {
-            return Err("仓库格式应为 owner/repo。");
+        let state = match pull.state {
+            PullState::Closed if pull.merged_at.is_some() => PullState::Merged,
+            state => state,
         };
-        if !(1..=39).contains(&owner.len())
-            || owner.starts_with('-')
-            || owner.ends_with('-')
-            || owner.contains("--")
-            || !owner
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || c == b'-')
-            || !(1..=100).contains(&repo.len())
-            || matches!(repo, "." | "..")
-            || !repo
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || b"-._".contains(&c))
-        {
-            return Err("GitHub 仓库名称无效。");
-        }
-        Ok(())
+        Ok(Self {
+            number: pull.number,
+            title: pull.title,
+            state,
+        })
     }
 }
 
@@ -57,12 +115,15 @@ pub struct GitHub {
 
 impl GitHub {
     pub fn new() -> Result<Self, &'static str> {
+        Self::with_origin(api_origin()?)
+    }
+
+    fn with_origin(api: String) -> Result<Self, &'static str> {
         let mut client = Client::builder()
             .user_agent(concat!("traceable-mcp-server/", env!("CARGO_PKG_VERSION")))
             .redirect(redirect::Policy::none())
             .retry(retry::never())
             .timeout(Duration::from_secs(20));
-        let api = api_origin()?;
         if api.starts_with("http://") {
             // Test requests must never leave loopback via a configured proxy.
             client = client.no_proxy();
@@ -73,16 +134,8 @@ impl GitHub {
         })
     }
 
-    pub async fn files(&self, query: PrQuery) -> Result<Value, String> {
-        query.validate()?;
-        let PrQuery {
-            repository,
-            pr_number,
-        } = query;
-        let url = format!(
-            "{}/repos/{repository}/pulls/{pr_number}/files?per_page=100",
-            self.api
-        );
+    async fn get(&self, repository: &str, suffix: &str) -> Result<Response, String> {
+        let url = format!("{}/repos/{repository}/pulls{suffix}", self.api);
         let response = self
             .client
             .get(url)
@@ -99,11 +152,55 @@ impl GitHub {
         if response.status() != StatusCode::OK {
             return Err(http_error(response.status()));
         }
-        let incomplete = response
-            .headers()
-            .get_all(header::LINK)
-            .iter()
-            .any(|value| value.to_str().map_or(true, has_next));
+        Ok(response)
+    }
+
+    pub async fn list_pull_requests(
+        &self,
+        repository: &str,
+        page: i32,
+    ) -> Result<PullRequestPage, String> {
+        validate_repository(repository)?;
+        if page < 1 {
+            return Err("页码必须为正整数。".into());
+        }
+        let params = format!("?state=all&sort=created&direction=desc&per_page=50&page={page}");
+        let response = self.get(repository, &params).await?;
+        let has_more = has_more(&response);
+        let items = response
+            .json()
+            .await
+            .map_err(|_| "GitHub PR 列表格式无效。")?;
+        Ok(PullRequestPage { items, has_more })
+    }
+
+    pub async fn get_pull_request(
+        &self,
+        repository: &str,
+        number: i32,
+    ) -> Result<PullRequest, String> {
+        validate_pr(repository, number)?;
+        let response = self.get(repository, &format!("/{number}")).await?;
+        let pull: PullRequest = response
+            .json()
+            .await
+            .map_err(|_| "GitHub PR 数据格式无效。")?;
+        if pull.number != number {
+            return Err("GitHub 返回的 PR 编号与查询不符。".into());
+        }
+        Ok(pull)
+    }
+
+    pub async fn files(&self, query: PrQuery) -> Result<Value, String> {
+        let PrQuery {
+            repository,
+            pr_number,
+        } = query;
+        let source_url = pr_url(&repository, pr_number)?;
+        let response = self
+            .get(&repository, &format!("/{pr_number}/files?per_page=100"))
+            .await?;
+        let incomplete = has_more(&response);
         let files: Vec<ChangedFile> = response
             .json()
             .await
@@ -111,11 +208,19 @@ impl GitHub {
         Ok(json!({
             "repository": repository,
             "pr_number": pr_number,
-            "source_url": format!("https://github.com/{repository}/pull/{pr_number}"),
+            "source_url": source_url,
             "incomplete": incomplete,
             "files": files
         }))
     }
+}
+
+fn has_more(response: &Response) -> bool {
+    response
+        .headers()
+        .get_all(header::LINK)
+        .iter()
+        .any(|value| value.to_str().map_or(true, has_next))
 }
 
 fn api_origin() -> Result<String, &'static str> {
@@ -149,7 +254,7 @@ fn http_error(status: StatusCode) -> String {
         StatusCode::UNPROCESSABLE_ENTITY => "请检查仓库名和 PR 编号。",
         _ if status.is_redirection() => "资源已迁移，请核对仓库名。",
         _ if status.is_server_error() => "GitHub 服务暂不可用。",
-        _ => "无法获取 PR 文件列表。",
+        _ => "无法获取 PR 数据。",
     };
     format!("GitHub HTTP {}：{reason}", status.as_u16())
 }
@@ -157,6 +262,94 @@ fn http_error(status: StatusCode) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{
+        io::{BufRead, BufReader, Write},
+        net::TcpListener,
+    };
+
+    // One expected anonymous request, with no external network or environment changes.
+    fn mock_api(path: &'static str, status: u16, more: bool, body: Value) -> GitHub {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let api = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut lines = BufReader::new(&socket).lines().map(Result::unwrap);
+            assert_eq!(lines.next().unwrap(), format!("GET {path} HTTP/1.1"));
+            for header in lines.take_while(|line| !line.is_empty()) {
+                assert!(!header.to_ascii_lowercase().starts_with("authorization:"));
+            }
+            let link = if more {
+                "Link: <https://example.org/>; rel=\"next\"\r\n"
+            } else {
+                ""
+            };
+            write!(
+                socket,
+                "HTTP/1.1 {status} test\r\n{link}Connection: close\r\n\r\n{body}"
+            )
+            .unwrap();
+        });
+        GitHub::with_origin(api).unwrap()
+    }
+
+    #[tokio::test]
+    async fn picker_pages_all_states_and_returns_only_summary_fields() {
+        let path =
+            "/repos/org/project/pulls?state=all&sort=created&direction=desc&per_page=50&page=2";
+        let api = mock_api(
+            path,
+            200,
+            true,
+            json!([
+                {"number":8, "title":"新请求", "state":"open", "merged_at":null, "body":"long"},
+                {"number":7, "title":"Closed", "state":"closed", "merged_at":null},
+                {"number":6, "title":"Merged", "state":"closed", "merged_at":"2026-01-01T00:00:00Z"}
+            ]),
+        );
+        assert!(api.list_pull_requests("org/project", 0).await.is_err());
+        assert!(api.list_pull_requests("org/..", 1).await.is_err());
+        let page = api.list_pull_requests("org/project", 2).await.unwrap();
+        assert_eq!(
+            json!(page),
+            json!({"has_more":true,"items":[
+                {"number":8, "title":"新请求", "state":"open"},
+                {"number":7, "title":"Closed", "state":"closed"},
+                {"number":6, "title":"Merged", "state":"merged"}
+            ]})
+        );
+        let last_page = mock_api(path, 200, false, json!([]))
+            .list_pull_requests("org/project", 2)
+            .await
+            .unwrap();
+        assert_eq!(json!(last_page), json!({"has_more":false, "items":[]}));
+    }
+
+    #[tokio::test]
+    async fn picker_resolves_an_old_number_and_rejects_mismatches_and_missing_prs() {
+        let path = "/repos/org/project/pulls/1";
+        let pull = json!({"number":1,"title":"First","state":"open"});
+        let api = mock_api(path, 200, false, pull.clone());
+        assert!(api.get_pull_request("org/project", -1).await.is_err());
+        assert!(api.get_pull_request("org/project?x", 1).await.is_err());
+        assert_eq!(
+            json!(api.get_pull_request("org/project", 1).await.unwrap()),
+            pull
+        );
+        let wrong = mock_api(
+            path,
+            200,
+            false,
+            json!({"number":2,"title":"Second","state":"open"}),
+        );
+        assert!(wrong.get_pull_request("org/project", 1).await.is_err());
+        let missing = mock_api(path, 404, false, json!({"message":"private details"}));
+        let err = missing
+            .get_pull_request("org/project", 1)
+            .await
+            .err()
+            .unwrap();
+        assert!(err.contains("404") && !err.contains("private details"));
+    }
 
     #[test]
     fn rejects_invalid_tool_arguments() {
@@ -169,21 +362,14 @@ mod tests {
         ] {
             assert!(serde_json::from_value::<PrQuery>(value).is_err());
         }
-        let mut query = PrQuery {
-            repository: "my-org/a.b_1".into(),
-            pr_number: 1,
-        };
-        assert!(query.validate().is_ok());
+        assert!(validate_pr("my-org/a.b_1", 1).is_ok());
         for n in [0, -1] {
-            query.pr_number = n;
-            assert!(query.validate().is_err());
+            assert!(validate_pr("my-org/a.b_1", n).is_err());
         }
-        query.pr_number = 1;
         for repo in [
             "x", "x/y/z", "x/..", "x/.", "x/%2f", "x/y?", "-x/a", "x--y/a", "x/",
         ] {
-            query.repository = repo.into();
-            assert!(query.validate().is_err(), "{repo}");
+            assert!(validate_pr(repo, 1).is_err(), "{repo}");
         }
     }
 

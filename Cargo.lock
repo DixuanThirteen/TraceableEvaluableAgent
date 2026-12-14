@@ -4031,6 +4031,7 @@ dependencies = [
  "tauri",
  "tauri-build",
  "tokio",
+ "traceable-mcp-server",
  "windows-sys 0.61.2",
 ]
 
