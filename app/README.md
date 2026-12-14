@@ -1,10 +1,11 @@
 # Python 应用与 Agent
 
-安装、配置、启动和检查命令见[根目录 README](../README.md)。命令行和未来桌面入口可以复用 `agent.run_query`。当前桌面原型仍通过 `llm_chat.py` 发起单轮请求。
+安装、配置、启动和检查命令见[根目录 README](../README.md)。命令行与桌面查询共用 `agent.run_query`，单轮问答使用 `llm_chat.py`。
 
 | 模块 | 职责 |
 | --- | --- |
 | `cli.py` | `query` 在线查询，`history` 和 `show` 离线查记录 |
+| `desktop.py` | 逐行读取 Tauri 请求，推送进度、响应取消、返回任务或历史记录 |
 | `agent.py` | 校验用户问题，执行模型与工具调用循环，控制 60 秒及 2 次工具执行预算 |
 | `validation.py` | 验证仓库和 PR 编号，拒绝未注册工具、编号不符和额外参数 |
 | `services.py` | 异步调用模型，启动 Rust MCP 服务，发现工具并检查结果 |

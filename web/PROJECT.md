@@ -1,7 +1,9 @@
-# 前端
+# Vue 桌面工作台
 
-预留 Vue 3 / TypeScript / Vite 前端目录，源码位于 `src/`，静态资源位于 `public/`。
+从[启动脚本](../scripts/start-desktop.cmd)运行 Tauri 开发版，窗口依赖原生 Tauri 命令。Vite 从桌面配置读取本机地址和端口。
 
-界面围绕工作台、评测看板和工具清单逐步实现，首个功能展示 PR 修改文件、来源链接和基本执行事件。桌面壳位于 `crates/desktop/`。
+- `src/App.vue` 管理查询表单、侧栏、历史和进度，保留独立的“模型问答”入口。
+- `src/useQueries.ts` 处理任务提交、取消和异步选择，防止迟到的历史响应覆盖新选择。
+- `src/query.ts` 从工具事件核对仓库、编号、来源及文件字段。`components/QueryResult.vue` 分别显示模型摘要、工具证据和执行记录。
 
-当前只有目录骨架。前端依赖清单、锁文件、Vite 配置和入口文件将在后续初始化时加入；这里尚不能执行启动或构建命令。
+在项目根目录运行 `npm.cmd --prefix web test` 执行 Vitest，运行 `npm.cmd --prefix web run build` 做类型检查和生产构建。

@@ -8,9 +8,7 @@ import sys
 from pathlib import Path
 from time import monotonic
 
-from .history import History
-
-ROOT = Path(__file__).resolve().parents[3]
+from .history import DEFAULT_DATABASE, History
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -20,7 +18,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--database",
         type=Path,
-        default=ROOT / "data/local/history.sqlite3",
+        default=DEFAULT_DATABASE,
         help="SQLite 文件，默认为项目下的 data/local/history.sqlite3",
     )
     commands = parser.add_subparsers(dest="command", required=True)

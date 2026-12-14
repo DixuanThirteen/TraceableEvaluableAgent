@@ -1,17 +1,19 @@
-use std::{
-    io::Write,
-    path::Path,                // 文件系统路径的借用引用
-    process::{Command, Stdio}, // Command 用于创建子进程
-};
+mod bridge;
+#[cfg(windows)]
+mod windows;
 
-// 定义返回给前端的数据结构
+use std::time::Instant;
+
+use bridge::{Progress, Queries, Signal};
+use serde_json::{Value, json};
+use tauri::{Manager, State, WindowEvent, ipc::Channel};
+
 #[derive(serde::Serialize)]
 struct AppInfo {
     name: String,
     version: String,
 }
 
-// 将这个函数声明为 Tauri 命令
 #[tauri::command]
 fn get_app_info() -> AppInfo {
     AppInfo {
@@ -20,62 +22,125 @@ fn get_app_info() -> AppInfo {
     }
 }
 
-// LLM回复结构
-#[derive(serde::Deserialize, serde::Serialize)]
-struct LlmReply {
-    answer: String,
-}
-
-// 运行llm,得到llm返回
-fn run_llm(prompt: String) -> Result<LlmReply, String> {
-    // 脚本路径
-    let app_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../app");
-    let python = app_dir.join(".venv/Scripts/python.exe");
-    let script = app_dir.join("src/traceable_agent/llm_chat.py");
-
-    // 用户输入的提示词
-    let request = serde_json::json!({ "prompt": prompt }).to_string();
-
-    // python进程调用
-    let mut child = Command::new(&python)
-        .args(["-I", "-X", "utf8"])
-        .arg(script)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|error| format!("无法启动 Python：{error}"))?;
-
-    let mut stdin = child.stdin.take().ok_or("无法打开 Python 的标准输入")?;
-    let write_result = stdin.write_all(request.as_bytes());
-    drop(stdin);
-
-    let output = child
-        .wait_with_output()
-        .map_err(|error| format!("等待 Python 回复时出错：{error}"))?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("Python 调用失败：{}", stderr.trim()));
-    }
-
-    write_result.map_err(|error| format!("无法把问题发给 Python：{error}"))?;
-
-    serde_json::from_slice(&output.stdout)
-        .map_err(|error| format!("无法解析 Python 返回的答案：{error}"))
-}
-
-// ask_llm函数调用声明为tauri命令
 #[tauri::command]
-async fn ask_llm(prompt: String) -> Result<LlmReply, String> {
-    tauri::async_runtime::spawn_blocking(move || run_llm(prompt))
-        .await
-        .map_err(|error| format!("模型后台任务失败：{error}"))?
+async fn ask_llm(prompt: String) -> Result<Value, String> {
+    bridge::chat(prompt).await
+}
+
+#[tauri::command]
+async fn query_pr(
+    repository: String,
+    question: String,
+    on_progress: Channel<Progress>,
+    queries: State<'_, Queries>,
+) -> Result<Value, String> {
+    let started = Instant::now();
+    let request = json!({"action":"query", "repository":repository, "question":question});
+    bridge::request(request, Some((&queries, started)), |progress| {
+        on_progress
+            .send(progress)
+            .map_err(|_| "无法向窗口发送进度。")
+    })
+    .await
+}
+
+#[tauri::command]
+fn cancel_query(queries: State<'_, Queries>) -> Result<(), String> {
+    queries.signal(Signal::Cancel)
+}
+
+#[tauri::command]
+async fn query_history() -> Result<Value, String> {
+    bridge::request(json!({"action":"history"}), None, |_| Ok(())).await
+}
+
+#[tauri::command]
+async fn query_detail(id: String) -> Result<Value, String> {
+    bridge::request(json!({"action":"show", "id":id}), None, |_| Ok(())).await
+}
+
+fn pr_url(repository: &str, number: i32) -> Result<String, String> {
+    let Some((owner, repo)) = repository.split_once('/') else {
+        return Err("无效的 PR 仓库。".into());
+    };
+    if number < 1
+        || !(1..=39).contains(&owner.len())
+        || owner.starts_with('-')
+        || owner.ends_with('-')
+        || owner.contains("--")
+        || !owner
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'-')
+        || !(1..=100).contains(&repo.len())
+        || matches!(repo, "." | "..")
+        || !repo
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"-._".contains(&c))
+    {
+        return Err("无效的 PR 来源。".into());
+    }
+    Ok(format!("https://github.com/{repository}/pull/{number}"))
+}
+
+#[tauri::command]
+fn open_pr(repository: String, number: i32) -> Result<(), String> {
+    #[cfg(windows)]
+    return windows::open(&pr_url(&repository, number)?);
+    #[cfg(not(windows))]
+    {
+        pr_url(&repository, number)?;
+        Err("当前桌面开发版仅支持 Windows。".into())
+    }
 }
 
 fn main() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![get_app_info, ask_llm]) //注册前端可调用的命令
+        .manage(Queries::default())
+        .on_window_event(|window, event| {
+            if matches!(
+                event,
+                WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed
+            ) {
+                let _ = window.state::<Queries>().signal(Signal::Close);
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_app_info,
+            ask_llm,
+            query_pr,
+            cancel_query,
+            query_history,
+            query_detail,
+            open_pr
+        ])
         .run(tauri::generate_context!())
         .expect("启动桌面应用失败");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_opens_canonical_github_pull_requests() {
+        assert_eq!(
+            pr_url("my-org/a.b_1", 42).unwrap(),
+            "https://github.com/my-org/a.b_1/pull/42"
+        );
+        for repo in [
+            "https://other.org/owner/repo",
+            "x/y/z",
+            "x/..",
+            "a/b#1",
+            "a/b?c",
+            "x/%2f",
+            "x/a&b",
+            "x/a\n",
+            "x/",
+        ] {
+            assert!(pr_url(repo, 1).is_err(), "{repo}");
+        }
+        assert!(pr_url("a/b", 0).is_err());
+        assert!(pr_url("a/b", -1).is_err());
+    }
 }
