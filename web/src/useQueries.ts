@@ -1,9 +1,10 @@
 import { Channel, invoke } from '@tauri-apps/api/core'
 import { computed, ref, shallowRef } from 'vue'
-import type { Progress, Task, TaskSummary } from './query'
+import { validatedNumber, validPrNumber, validRepository, type Progress, type Task, type TaskSummary } from './query'
 
 export function useQueries() {
   const repository = ref('octocat/Hello-World')
+  const prNumber = ref<number | null>(null)
   const question = ref('')
   const records = shallowRef<TaskSummary[]>([])
   const selected = shallowRef<Task | null>(null)
@@ -16,13 +17,14 @@ export function useQueries() {
   const historyError = ref('')
   const selectedId = computed(() => loadingId.value || selected.value?.id)
   const canQuery = computed(() =>
-    !!repository.value.trim() && !!question.value.trim() && !running.value && !loadingId.value,
+    validRepository(repository.value.trim()) && validPrNumber(prNumber.value) &&
+    !!question.value.trim() && !running.value && !loadingId.value,
   )
 
   // A slow history read must never replace a newer selection or a fresh query.
   let selection = 0
   let refreshVersion = 0
-  async function refresh(initial = false) {
+  async function refresh() {
     const version = ++refreshVersion
     const current = selection
     refreshing.value = true
@@ -32,9 +34,7 @@ export function useQueries() {
       if (version !== refreshVersion) return
       records.value = rows
       if (selection !== current || running.value) return
-      if (initial && rows[0] && !question.value && repository.value === 'octocat/Hello-World') {
-        await inspect(rows[0].id)
-      } else if (selected.value?.status === 'running') {
+      if (selected.value?.status === 'running' && !question.value) {
         await inspect(selected.value.id)
       }
     } catch (reason) {
@@ -54,7 +54,8 @@ export function useQueries() {
       if (version !== selection) return
       selected.value = task
       repository.value = task.repository
-      question.value = task.question
+      prNumber.value = validatedNumber(task)
+      question.value = ''
     } catch (reason) {
       if (version === selection) error.value = String(reason)
     } finally {
@@ -62,13 +63,33 @@ export function useQueries() {
     }
   }
 
-  function reset() {
-    if (running.value) return
+  function clearResult() {
     selection++
     loadingId.value = ''
-    question.value = ''
     selected.value = null
     error.value = ''
+  }
+
+  function reset() {
+    if (running.value) return
+    clearResult()
+    prNumber.value = null
+    question.value = ''
+  }
+
+  function changeRepository(value: string) {
+    if (running.value || loadingId.value) return
+    if (repository.value.trim().toLowerCase() !== value.trim().toLowerCase()) {
+      clearResult()
+      prNumber.value = null
+    }
+    repository.value = value
+  }
+
+  function pickPullRequest(number: number) {
+    if (running.value || loadingId.value || !validPrNumber(number) || !validRepository(repository.value.trim())) return
+    clearResult()
+    prNumber.value = number
   }
 
   async function submit() {
@@ -83,7 +104,7 @@ export function useQueries() {
         if (version === selection && running.value) progress.value.push(message)
       })
       selected.value = await invoke<Task>('query_pr', {
-        repository: repository.value.trim(), question: question.value.trim(), onProgress,
+        repository: repository.value.trim(), prNumber: prNumber.value, question: question.value.trim(), onProgress,
       })
     } catch (reason) {
       error.value = String(reason)
@@ -110,6 +131,6 @@ export function useQueries() {
   return {
     repository, question, records, selected, selectedId, refreshing, loadingId,
     running, cancelling, progress, error, historyError, canQuery,
-    submit, cancel, reset, inspect, refresh,
+    submit, cancel, reset, inspect, refresh, prNumber, changeRepository, pickPullRequest,
   }
 }

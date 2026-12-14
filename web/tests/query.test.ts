@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  duration, eventLabel, evidenceFor, fileLabel, formatTime, statusLabel,
+  duration, eventLabel, evidenceFor, fileLabel, formatTime, statusLabel, validPrNumber, validRepository,
   type QueryEvent, type Task,
 } from '../src/query'
 
@@ -21,6 +21,28 @@ const evidence = {
 function result(overrides: Record<string, unknown> = {}): QueryEvent {
   return { kind: 'tool_result', elapsed_ms: 500, payload: { ...evidence, ...overrides } }
 }
+
+describe('PR selection', () => {
+  it('accepts GitHub names and numbers at their limits', () => {
+    expect(validRepository('octo-cat/hello.world')).toBe(true)
+    expect(validRepository('A1/.github')).toBe(true)
+    expect(validRepository('a'.repeat(39) + '/' + '_'.repeat(100))).toBe(true)
+    expect(validPrNumber(1)).toBe(true)
+    expect(validPrNumber(2_147_483_647)).toBe(true)
+  })
+
+  it.each([
+    '', 'owner', '/repo', 'owner/', 'a/.', 'a/..', 'a/../r', '-a/r', 'a-/r', 'a--b/r',
+    'a'.repeat(40) + '/r', 'a/' + 'r'.repeat(101), 'a/r%2Fescape', 'a/r?q', 'a/r#42',
+    'a/r\n', 'https://github.com/a/r',
+  ])('rejects invalid repository %j', input => {
+    expect(validRepository(input)).toBe(false)
+  })
+
+  it.each([null, '7', 0, -1, 1.5, 2_147_483_648])('rejects invalid PR number %j', input => {
+    expect(validPrNumber(input)).toBe(false)
+  })
+})
 
 describe('evidenceFor', () => {
   it('keeps the partial flag, original paths and GitHub source from the tool', () => {
