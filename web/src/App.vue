@@ -1,17 +1,24 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue'
 import { invoke, isTauri } from '@tauri-apps/api/core'
-import { GitPullRequest, History, MessageSquare, PanelLeft, Plus, RefreshCw, Settings, X } from '@lucide/vue'
+import { GitPullRequest, PanelLeft, Plus, Settings, X } from '@lucide/vue'
 import { effectiveTheme } from './appearance'
 import ChatView from './components/ChatView.vue'
 import ModelSettingsDialog from './components/ModelSettingsDialog.vue'
 import PrToolCatalog from './components/PrToolCatalog.vue'
-import { formatTime } from './query'
+import ThreadList from './components/ThreadList.vue'
 import { useChats } from './useChats'
 import { useModelSettings } from './useModelSettings'
 
 const models = useModelSettings()
 const chats = useChats(models)
+// 执行中的会话保持挂载。浏览其他会话只读历史，不替换活动任务、草稿或控制通道。
+const historyView = useChats()
+const viewing = ref('')
+const activeChat = useTemplateRef('activeChat')
+const visibleTitle = computed(() => viewing.value
+  ? chats.threads.find(row => row.id === viewing.value)?.title || '浏览历史'
+  : chats.selectedThread?.title || chats.turns[0]?.prompt || '模型问答')
 const showSettings = ref(false)
 const media = window.matchMedia('(max-width: 730px)')
 const narrow = ref(media.matches)
@@ -62,6 +69,7 @@ watch([
 ], chats.resetThinking)
 
 onMounted(() => {
+  window.addEventListener('keydown', taskShortcut)
   window.addEventListener('toggle-sidebar', toggleFromCaption)
   window.addEventListener('sidebar-placement', syncCaption)
   void syncCaption()
@@ -72,6 +80,7 @@ onMounted(() => {
 })
 watch(effectiveTheme, syncCaption)
 onBeforeUnmount(() => {
+  window.removeEventListener('keydown', taskShortcut)
   window.removeEventListener('toggle-sidebar', toggleFromCaption)
   window.removeEventListener('sidebar-placement', syncCaption)
   media.removeEventListener('change', resize)
@@ -79,7 +88,48 @@ onBeforeUnmount(() => {
 
 function openChat(id = '') {
   if (drawer.value) toggleSidebar()
+  if (chats.pending || (viewing.value && id === chats.id)) {
+    if (id === chats.id) return returnToTask()
+    if (!id || id.startsWith('draft:')) return
+    viewing.value = id
+    historyView.turns = []
+    void historyView.open(id)
+    return
+  }
+  viewing.value = ''
   void chats.open(id)
+}
+
+function dataChanged(removed: string[]) {
+  chats.forget(removed)
+  historyView.forget(removed)
+  if (removed.includes(viewing.value)) viewing.value = ''
+  void chats.refresh()
+}
+
+function returnToTask() {
+  viewing.value = ''
+  void nextTick(() => activeChat.value?.locate())
+}
+
+function taskShortcut(event: KeyboardEvent) {
+  if (event.defaultPrevented || event.isComposing || event.repeat ||
+      document.querySelector('dialog[open], :popover-open')) return
+  if (event.ctrlKey && event.shiftKey && event.code === 'KeyX' && chats.running) {
+    event.preventDefault()
+    void chats.cancel()
+  } else if (event.altKey && event.key === 'End' && (chats.pending || viewing.value)) {
+    event.preventDefault()
+    if (drawer.value) toggleSidebar()
+    returnToTask()
+  } else if (event.altKey && ['ArrowUp', 'ArrowDown'].includes(event.key)) {
+    const rows = Array.from(document.querySelectorAll<HTMLButtonElement>('#sidebar .thread:enabled'))
+    const current = rows.findIndex(row => row.getAttribute('aria-current') === 'true')
+    const next = current < 0 ? 0 : current + (event.key === 'ArrowUp' ? -1 : 1)
+    if (!rows[next]) return
+    event.preventDefault()
+    rows[next].click()
+  }
 }
 </script>
 
@@ -95,27 +145,11 @@ function openChat(id = '') {
         </button>
       </div>
       <nav aria-label="工作区">
-        <button :class="{ active: !chats.id }" title="新聊天" aria-label="新聊天" :disabled="!!chats.pending" @click="openChat()">
+        <button :class="{ active: !viewing && !chats.id }" title="新聊天" aria-label="新聊天" :disabled="chats.busy" @click="openChat()">
           <Plus /> <span>新聊天</span>
         </button>
       </nav>
-      <section class="recent">
-        <header>
-          <History :size="15" />历史会话
-          <button class="icon-button trailing" aria-label="刷新会话" title="刷新会话" @click="chats.refresh()">
-            <RefreshCw :size="14" />
-          </button>
-        </header>
-        <p v-if="chats.listError" class="error-text">{{ chats.listError }}</p>
-        <p v-else-if="!chats.threads.length" class="muted">还没有历史会话</p>
-        <div class="history-list">
-          <button v-for="row in chats.threads" :key="row.id" :disabled="!!chats.pending"
-            :class="{ chosen: chats.id === row.id }" :aria-current="chats.id === row.id" :title="row.title" @click="openChat(row.id)">
-            <span class="history-question"><MessageSquare :size="13" />{{ row.title }}</span>
-            <span class="history-meta"><span>{{ row.turns }} 轮对话</span><time>{{ formatTime(row.updated_at) }}</time></span>
-          </button>
-        </div>
-      </section>
+      <ThreadList :chat="chats" :viewing="viewing" @open="openChat" />
       <button ref="settingsButton" class="settings-button" :title="'设置 · ' + models.label" aria-label="设置" @click="showSettings = true">
         <Settings :size="16" /><span>设置</span>
         <span class="trailing" :class="{ missing: !models.ready }">{{ models.label }}</span>
@@ -127,10 +161,22 @@ function openChat(id = '') {
         <button ref="toggle" class="icon-button" :class="{ 'keyboard-toggle': nativeToggle }" :title="collapsed ? '展开侧栏' : '收起侧栏'"
           aria-label="切换侧栏" aria-controls="sidebar" :aria-expanded="!collapsed" @click="toggleSidebar"><PanelLeft :size="17" /></button>
         <div v-if="!nativeToggle" class="divider"></div>
-        <h1>{{ chats.turns[0]?.prompt || '模型问答' }}</h1>
+        <h1>{{ visibleTitle }}</h1>
         <PrToolCatalog />
       </header>
-      <ChatView :chat="chats" :model="models.activeModel?.model" :default-thinking="models.defaultThinking"
+      <ChatView v-if="viewing" :chat="historyView" read-only :default-thinking="models.defaultThinking"
+        :capabilities="models.capabilities" :generation="models.generation">
+        <template #empty>{{ historyView.error || '该会话还没有消息。' }}</template>
+        <template #return>
+          <div class="return-task">
+            <button class="secondary" aria-keyshortcuts="Alt+End" @click="returnToTask">
+              {{ chats.pending ? chats.phase : '本轮已结束' }} · 返回当前任务 (Alt + End)
+            </button>
+            <button v-if="chats.running" class="secondary" :disabled="chats.cancelling" @click="chats.cancel()">停止</button>
+          </div>
+        </template>
+      </ChatView>
+      <ChatView v-show="!viewing" ref="activeChat" :inert="!!viewing" :chat="chats" :model="models.activeModel?.model" :default-thinking="models.defaultThinking"
         :capabilities="models.capabilities" :generation="models.generation" @configure="showSettings = true">
         <template v-if="!models.ready && !models.busy" #empty>
           <section class="welcome">
@@ -141,19 +187,20 @@ function openChat(id = '') {
         </template>
       </ChatView>
     </main>
-    <ModelSettingsDialog v-if="showSettings" :settings="models" @close="closeSettings" />
+    <ModelSettingsDialog v-if="showSettings" :settings="models" :active-task="chats.busy || historyView.busy"
+      @data-changed="dataChanged" @close="closeSettings" />
   </div>
 </template>
 
 <style scoped>
+.return-task { display: flex; justify-content: center; gap: 8px; flex-wrap: wrap; }
+.return-task button { white-space: normal; height: auto; padding-block: 6px; }
 .keyboard-toggle:not(:focus-visible) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .settings-button .trailing { overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-size: var(--font-caption); }
 .settings-button .missing { color: var(--warning); }
 .welcome { display: grid; justify-items: center; text-align: center; gap: 12px; max-width: 350px; color: var(--muted); }
 .welcome button { margin-top: 8px; }
 .sidebar { min-width: 0; overflow: auto; }
-.history-list button:focus-visible { outline-offset: -2px; }
-.history-list [aria-current=true] { box-shadow: inset 3px 0 var(--accent); font-weight: 600; }
 .shade { position: fixed; inset: 0; z-index: 2; background: var(--scrim); }
 @media (max-width: 730px) {
   .desktop:not(.collapsed) .sidebar {

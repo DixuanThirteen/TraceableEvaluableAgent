@@ -7,6 +7,21 @@ const invoke = vi.hoisted(() => vi.fn())
 vi.mock('@tauri-apps/api/core', () => ({ invoke, Channel: class {} }))
 beforeEach(() => invoke.mockReset())
 
+it('clears only removed conversations after local data cleanup', async () => {
+  const chat = useChats()
+  invoke.mockResolvedValueOnce([{ prompt: 'question', answer: 'done' }])
+  await chat.open('deleted')
+  chat.draft = 'stale'
+  chat.positions.set('deleted', 10)
+  chat.drafts.set('kept', { text: 'saved', pr: null, target: null })
+  chat.forget(['deleted'])
+  expect(chat.id).toBe('')
+  expect(chat.turns).toEqual([])
+  expect(chat.draft).toBe('')
+  expect(chat.positions.has('deleted')).toBe(false)
+  expect(chat.drafts.get('kept')?.text).toBe('saved')
+})
+
 it.each([false, true])('refreshes a stale selection without resending or losing input (PR %s)', async pr => {
   const settings = useModelSettings()
   const initial = { source: 'profile', selectedId: 'one', revision: 'before', profiles: [

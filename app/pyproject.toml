@@ -1,6 +1,6 @@
 [project]
 name = "traceable-agent"
-version = "0.1.3"
+version = "0.1.4"
 description = "Query public GitHub PRs through MCP and inspect local execution history"
 authors = [
     { name = "dixuan", email = "dixuan_li@qq.com" }

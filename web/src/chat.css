@@ -158,6 +158,29 @@
   padding-left: 5px;
 }
 
+.task-access, .task-access label, .locate-task {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px;
+  color: var(--muted); font-size: var(--font-caption);
+}
+.task-access { margin: 0 5px; }
+.access { color: var(--muted); font-size: var(--font-caption); white-space: nowrap; }
+.task-access label { cursor: pointer; gap: 5px; }
+.task-access input { width: auto; margin: 0; }
+.locate-task { color: var(--accent); margin: 0 auto 8px; white-space: normal; }
+.locate-task kbd { font: inherit; color: var(--muted); }
+
+/* 极矮窗口给当前步骤和确认操作留出空间，普通聊天维持原有间距。 */
+@media (max-height: 400px) {
+  .chat-view:has(.task-progress) {
+    --top-fade: 6px;
+  }
+  .composer-area:has(.locate-task) {
+    padding-block: 4px;
+  }
+  .locate-task { margin-bottom: 3px; }
+  .locate-task ~ .composer { padding-block: 5px; gap: 3px; }
+}
+
 .keyboard-hint {
   color: var(--muted);
   font-size: var(--font-caption);
@@ -221,7 +244,6 @@
 }
 
 .workspace-header h1 { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.history-question svg { vertical-align: -2px; margin-right: 7px; color: var(--muted); }
 .message small { display: flex; align-items: center; gap: 4px; color: var(--user-text); margin-bottom: 3px; }
 .message-list .result { border: 1px solid var(--border); border-radius: 14px; padding: 18px; }
 .message-list .result-heading h2 { font-size: var(--font-label); }
@@ -231,17 +253,10 @@
 .composer-alert button { height: 28px; font-size: var(--font-caption); padding: 0 9px; }
 .message-list > .execution { margin-top: calc(-18px * var(--density)); }
 .plus-button { width: 31px; height: 31px; flex: none; border-radius: 50%; background: var(--button); }
-.plus-button:hover, #add-menu button:hover { background: var(--button-hover); }
-/* 附件菜单位于弹出层，锚定输入框可跟随多行文本引起的高度变化。 */
-#add-menu {
-  position: fixed; position-anchor: --composer; inset: auto;
-  bottom: calc(anchor(top) + 7px); left: anchor(left); margin: 0;
-  width: min(310px, 85vw); max-height: 45dvh; border-radius: 16px; padding: 8px;
-  color: inherit; border: 1px solid var(--control-border); background: var(--popover); box-shadow: 0 10px 28px var(--shadow);
-}
-#add-menu > span { display: block; color: var(--muted); padding: 5px 9px; font-size: var(--font-caption); }
-#add-menu button { width: 100%; padding: 10px; justify-content: start; }
-#add-menu svg:first-child { color: var(--accent); }
+.plus-button:hover { background: var(--button-hover); }
+.composer .context { max-width: 100%; text-align: left; white-space: normal; overflow-wrap: anywhere; color: var(--secondary-text); font-size: var(--font-small); }
+.composer button.context:hover { color: var(--accent); }
+.message--user small { white-space: normal; overflow-wrap: anywhere; flex-wrap: wrap; }
 .attachment { display: flex; width: fit-content; max-width: 100%; background: var(--tint); border-radius: 9px; padding: 5px; color: var(--accent); font-size: var(--font-small); }
 .attachment button:first-child { white-space: normal; word-break: break-all; text-align: left; }
 .attachment button:hover { color: var(--strong); }

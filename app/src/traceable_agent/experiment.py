@@ -36,7 +36,9 @@ class Experiment:
             extract_pr(question, repository)
         succeeded = True
         for question in cases:
-            task = await run_query(history, repository, question, config=self.config)
+            task = await run_query(
+                history, repository, question, config=self.config, experiment=True
+            )
             on_result(task)
             if task["status"] != "succeeded":
                 succeeded = False

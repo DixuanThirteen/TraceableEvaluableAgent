@@ -311,7 +311,8 @@ def test_frozen_experiment_ignores_edits_and_chat_overrides(
     snapshots = []
     results = []
 
-    async def query(history, repo, question, *, config):
+    async def query(history, repo, question, *, config, experiment):
+        assert experiment is True
         snapshots.append(config)
         source["model_config"]["thinking"] = "high"
         source["model_config"]["generation"]["temperature"] = 1

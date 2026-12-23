@@ -3,12 +3,16 @@ import { ref, shallowRef } from 'vue'
 import { validPrNumber, validRepository, type Progress, type Task } from './query'
 import type { Thinking } from './thinking'
 
-export interface Attachment { repository: string; number: number }
+export interface Attachment { repository: string; number: number; parentId?: string }
 
 export function useQueries() {
   const running = ref(false)
   const cancelling = ref(false)
   const progress = shallowRef<Progress | null>(null)
+  const steps = shallowRef<Progress[]>([])
+  const deadline = ref(0)
+  const confirmTools = ref(false)
+  const responding = ref(false)
   let revision = 0
 
   async function submit(threadId: string, attachment: Attachment, prompt: string, thinking?: Thinking, modelRevision?: string): Promise<Task> {
@@ -23,16 +27,24 @@ export function useQueries() {
     const version = ++revision
     running.value = true
     progress.value = null
+    steps.value = []
+    deadline.value = 0
     try {
       // 上一轮的通道可能在新查询启动后才送达消息，单看 running 无法区分。
       const onProgress = new Channel<Progress>(message => {
-        if (version === revision && running.value) progress.value = message
+        if (version !== revision || !running.value) return
+        progress.value = message
+        if (message.kind !== 'started') steps.value = [...steps.value, message]
+        if (message.budget) deadline.value = performance.now() + message.budget.milliseconds
+        responding.value = false
       })
       return await invoke<Task>('query_pr', {
         threadId, repository, prNumber: attachment.number, question, thinking, modelRevision, onProgress,
+        ...(attachment.parentId ? { parentId: attachment.parentId } : {}),
+        ...(confirmTools.value ? { confirmTools: true } : {}),
       })
     } finally {
-      running.value = cancelling.value = false
+      running.value = cancelling.value = responding.value = false
     }
   }
 
@@ -51,5 +63,19 @@ export function useQueries() {
     }
   }
 
-  return { running, cancelling, progress, submit, cancel }
+  async function decide(approve: boolean, number: number) {
+    const step = progress.value
+    const ticket = step?.budget?.ticket
+    if (!running.value || cancelling.value || responding.value || ticket == null) return
+    responding.value = true
+    try {
+      await invoke('decide_query', { ticket, approve, number })
+    } catch (reason) {
+      if (!running.value || progress.value !== step) return
+      responding.value = false
+      throw reason
+    }
+  }
+
+  return { running, cancelling, progress, steps, deadline, confirmTools, responding, submit, cancel, decide }
 }

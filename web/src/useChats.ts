@@ -1,12 +1,10 @@
 import { invoke } from '@tauri-apps/api/core'
 import { computed, reactive, ref, shallowRef, watch } from 'vue'
-import { eventLabel, type Execution, type Task } from './query'
+import { eventLabel, validatedNumber, type Execution, type Task } from './query'
 import { useQueries, type Attachment } from './useQueries'
 import { thinkingConflict, type Thinking } from './thinking'
 import type { ModelSettings } from './useModelSettings'
-
-interface Thread { id: string; title: string; updated_at: string; turns: number }
-interface Turn { prompt: string; answer: string; task: Task | null; execution?: Execution }
+import type { Operation, Selection, Snapshot, Thread, Turn } from './threads'
 
 export function useChats(settings?: ModelSettings) {
   const threads = shallowRef<Thread[]>([])
@@ -24,12 +22,30 @@ export function useChats(settings?: ModelSettings) {
   const replayCount = ref(0)
   const draft = ref('')
   const attachment = ref<Attachment | null>(null)
+  const target = ref<Snapshot | null>(null)
+  const bound = ref('')
+  const selectedThread = computed(() => threads.value.find(row => row.id === id.value))
+  const repository = computed(() => selectedThread.value?.repositories?.[0] || bound.value)
+  const mixed = computed(() => (selectedThread.value?.repositories?.length ?? 0) > 1)
+  const keyword = ref('')
+  const changing = ref(false)
+  // 未发送的输入只在当前窗口保留，切换会话不会把草稿写进聊天记录。
+  const drafts = reactive(new Map<string, { text: string; pr: Attachment | null; target: Snapshot | null }>())
+  const positions = new Map<string, number>()
+  const unsent = computed(() => [...drafts.entries()].filter(([key]) => key.startsWith('draft:'))
+    .map(([key, value]) => ({ id: key, text: value.text || '未发送' })))
+  function remember() {
+    if (draft.value || attachment.value || target.value) {
+      drafts.set(id.value || 'draft:' + crypto.randomUUID(), { text: draft.value, pr: attachment.value, target: target.value })
+    } else drafts.delete(id.value)
+  }
   const pending = ref('')
+  const submittedModel = ref('')
   const loading = ref(false)
   const error = ref('')
   const listError = ref('')
   const pr = useQueries()
-  const busy = computed(() => loading.value || !!pending.value)
+  const busy = computed(() => loading.value || changing.value || !!pending.value)
   const selected = computed(() => thinking.value ?? settings?.defaultThinking ?? 'default')
   function conflict(value: Thinking) {
     if (!settings?.activeModel) return ''
@@ -37,11 +53,11 @@ export function useChats(settings?: ModelSettings) {
   }
   const preflight = computed(() => conflict(selected.value))
   const canUseDefault = computed(() => selected.value !== 'default' && !conflict('default'))
-  const retryable = computed(() => error.value.includes('跟随模型默认'))
+  const retryable = computed(() => !error.value.startsWith('重新查询未完成。') && error.value.includes('跟随模型默认'))
   // 重试只能重发被拒绝的那一轮。请求期间切换服务或档位，也要作废迟到的重试提示。
   let inputRevision = 0
   watch([
-    draft, () => attachment.value?.repository, () => attachment.value?.number,
+    draft, target, () => attachment.value?.repository, () => attachment.value?.number,
     selected, () => settings?.data?.revision, () => settings?.data?.source, () => settings?.data?.selectedId,
   ], () => {
     inputRevision++
@@ -61,7 +77,7 @@ export function useChats(settings?: ModelSettings) {
     const version = ++listRevision
     listError.value = ''
     try {
-      const rows = await invoke<Thread[]>('chat_threads')
+      const rows = await invoke<Thread[]>('chat_threads', { keyword: keyword.value })
       if (version === listRevision) threads.value = rows
     } catch (reason) {
       if (version === listRevision) listError.value = String(reason)
@@ -69,20 +85,26 @@ export function useChats(settings?: ModelSettings) {
   }
 
   async function open(next = '') {
-    if (pending.value) return
+    if (pending.value || changing.value) return
     const version = ++revision
     error.value = ''
     loading.value = !!next
     try {
-      const rows = next ? await invoke<Turn[]>('chat_detail', { id: next }) : []
+      const local = next.startsWith('draft:')
+      const rows = next && !local ? await invoke<Turn[]>('chat_detail', { id: next }) : []
       if (revision !== version) return
+      remember()
       overrides.delete('')
-      id.value = next
+      id.value = local ? '' : next
+      bound.value = rows.find(row => row.task?.repository)?.task?.repository ?? ''
       turns.value = rows
       // 只把打开会话时读到的轮次标为回放，之后追加的查询属于实时执行。
       replayCount.value = rows.length
-      draft.value = ''
-      attachment.value = null
+      const saved = drafts.get(next)
+      draft.value = saved?.text ?? ''
+      attachment.value = saved?.pr ?? null
+      target.value = saved?.target ?? null
+      drafts.delete(next)
     } catch (reason) {
       if (revision === version) error.value = String(reason)
     } finally {
@@ -90,10 +112,98 @@ export function useChats(settings?: ModelSettings) {
     }
   }
 
+  function willFork(name: string) {
+    return mixed.value || (!!repository.value && name.trim().toLowerCase() !== repository.value.toLowerCase())
+  }
+
+  async function bind(selection: Selection) {
+    if (busy.value) return false
+    changing.value = true
+    const fork = willFork(selection.repository)
+    const next = fork || !id.value ? crypto.randomUUID() : id.value
+    try {
+      const snapshot = await invoke<Snapshot>('bind_repository', { id: next, target: selection })
+      if (fork) {
+        remember()
+        turns.value = []
+        replayCount.value = 0
+        draft.value = ''
+      } else if (!id.value && thinking.value) overrides.set(next, thinking.value)
+      overrides.delete('')
+      id.value = next
+      bound.value = snapshot.repository
+      attachment.value = snapshot.kind === 'pr' ? { repository: snapshot.repository, number: Number(snapshot.value) } : null
+      target.value = ['pr', 'repository'].includes(snapshot.kind) ? null : snapshot
+      error.value = ''
+      await refresh()
+      return true
+    } finally {
+      changing.value = false
+    }
+  }
+
+  function forget(removed: string[]) {
+    for (const key of removed) {
+      drafts.delete(key)
+      overrides.delete(key)
+      positions.delete(key)
+      if (id.value === key) {
+        draft.value = ''
+        attachment.value = null
+        target.value = null
+        bound.value = id.value = error.value = ''
+        turns.value = []
+        replayCount.value = 0
+      }
+    }
+  }
+
+  async function change(row: Thread, operation: Operation, value: string | boolean) {
+    if (busy.value) return false
+    changing.value = true
+    try {
+      await invoke('change_thread', { id: row.id, operation, value })
+      if (operation === 'delete') forget([row.id])
+      await refresh()
+      return true
+    } finally {
+      changing.value = false
+    }
+  }
+
+  async function requery(turn: Turn) {
+    const task = turn.task
+    const number = task && validatedNumber(task)
+    if (!task || task.needs_receipt || !number || busy.value || willFork(task.repository)) return
+    const saved = { draft: draft.value, attachment: attachment.value, target: target.value }
+    draft.value = turn.prompt
+    attachment.value = { repository: task.repository, number, parentId: task.id }
+    target.value = null
+    const blocked = preflight.value
+    await send()
+    if (saved.draft || saved.attachment || saved.target) {
+      const failure = blocked || error.value
+      draft.value = saved.draft
+      attachment.value = saved.attachment
+      target.value = saved.target
+      if (failure) error.value = '重新查询未完成。' + failure
+    }
+  }
+
+  function editDraft(text: string) {
+    // 修改失败重查的原问题后，下一次发送属于独立查询。
+    if (attachment.value?.parentId && draft.value !== text) {
+      const { repository, number } = attachment.value
+      attachment.value = { repository, number }
+    }
+    draft.value = text
+  }
+
   async function send() {
     const prompt = draft.value.trim()
-    if (busy.value || !prompt || preflight.value) return
+    if (busy.value || !prompt || preflight.value || mixed.value) return
     const threadId = id.value || crypto.randomUUID()
+    submittedModel.value = settings?.activeModel?.model ?? ''
     pending.value = prompt
     error.value = ''
     const attached = attachment.value
@@ -108,20 +218,30 @@ export function useChats(settings?: ModelSettings) {
       let task: Task | null = null
       let answer: string
       let execution: Execution | undefined
+      let snapshot: Snapshot | undefined
       // 只有本轮附带 PR 才发起查询，普通追问沿用同一会话。
       if (attached) {
         task = await pr.submit(threadId, attached, prompt, thinking.value, modelRevision)
         answer = task.detail
       } else {
-        const reply = await invoke<{ answer: string; execution?: Execution }>('ask_llm', { threadId, prompt, thinking: thinking.value, modelRevision })
+        const selection = target.value
+        const reply = await invoke<{ answer: string; execution?: Execution; target?: Snapshot }>('ask_llm', {
+          threadId, prompt, thinking: thinking.value, modelRevision,
+          ...(selection ? { target: {
+            repository: selection.repository, kind: selection.kind, value: selection.value, base: selection.base,
+            baseKind: selection.baseKind, valueKind: selection.valueKind,
+          } } : {}),
+        })
         answer = reply.answer
         execution = reply.execution
+        snapshot = reply.target
       }
       if (!id.value && thinking.value) overrides.set(threadId, thinking.value)
       id.value = threadId
       overrides.delete('')
       error.value = ''
-      turns.value = [...turns.value, { prompt, answer, task, execution }]
+      if (attached) bound.value = attached.repository
+      turns.value = [...turns.value, { prompt, answer, task, execution, target: snapshot }]
       void refresh()
       // PR 服务拒绝参数时保留失败记录和原附件。只在用户确认后使用默认模式重试。
       if (task?.status === 'failed' && task.detail.includes('跟随模型默认')) {
@@ -131,6 +251,7 @@ export function useChats(settings?: ModelSettings) {
       // 等桌面端返回本轮记录再清空输入，通信失败时保留原问题和附件供重试。
       draft.value = ''
       attachment.value = null
+      target.value = null
     } catch (reason) {
       if (reason === 'MODEL_CHANGED' && settings) {
         error.value = await settings.load()
@@ -162,9 +283,12 @@ export function useChats(settings?: ModelSettings) {
   }
 
   return reactive({
+    repository, selectedThread, mixed, willFork, bind, change, changing, requery, editDraft, target, keyword, drafts, positions, unsent,
     id, threads, turns, replayCount, draft, attachment, pending, busy, loading, error, listError, phase,
     thinking, resetThinking: () => overrides.clear(), preflight, canUseDefault, retryable, useDefault,
-    running: pr.running, cancelling: pr.cancelling, cancel, refresh, open, send,
+    running: pr.running, cancelling: pr.cancelling, cancel, refresh, open, send, forget,
+    progress: pr.progress, steps: pr.steps, deadline: pr.deadline, confirmTools: pr.confirmTools, submittedModel,
+    responding: pr.responding, decide: pr.decide,
   })
 }
 export type Chats = ReturnType<typeof useChats>

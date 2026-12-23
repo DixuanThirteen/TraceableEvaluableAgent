@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import re
 from collections.abc import Callable
 from time import monotonic
 
@@ -26,6 +27,11 @@ INSTRUCTIONS = (
 )
 
 
+def time_limit(config: ModelConfig | None) -> int:
+    # 默认给单次模型请求 45 秒，另留 15 秒用于启动、工具和收尾。
+    return TIME_LIMIT + (max(0, config.timeout_seconds - 45) if config else 0)
+
+
 class Run:
     """按相邻事件的时间差记录步骤耗时，按提交时间计算任务总耗时。"""
 
@@ -37,6 +43,10 @@ class Run:
         started: float,
         progress: Progress | None = None,
         config: ModelConfig | None = None,
+        thread_id: str | None = None,
+        parent_id: str | None = None,
+        prompt: str | None = None,
+        experiment: bool = False,
     ):
         self.history = history
         self.started = self.last = started
@@ -47,17 +57,20 @@ class Run:
         except ModelConfigError as error:
             self.config = None
             self.config_error = str(error)
-        self.limit = TIME_LIMIT
+        self.limit = time_limit(self.config)
+        self.declined = False
         self.execution = None
         if self.config:
-            # 默认给单次模型请求 45 秒，另留 15 秒用于启动、工具和收尾。
-            self.limit += max(0, self.config.timeout_seconds - 45)
             self.execution = {**self.config.metadata(), "calls": []}
         self.task_id = history.start(
             repository,
             question,
             secret=self.config.api_key if self.config else None,
             execution=self.execution,
+            thread_id=thread_id,
+            parent_id=parent_id,
+            prompt=prompt,
+            experiment=experiment,
         )
         if progress:
             progress(self.task_id, "started")
@@ -86,7 +99,9 @@ class Run:
         self.history.finish(self.task_id, status, detail, elapsed)
 
 
-def _validate_calls(calls, remaining: int, number: int, repository: str):
+def _validate_calls(
+    calls, remaining: int, number: int, repository: str, missing: set | None = None
+):
     # 先校验同一轮的全部调用，避免执行到一半才发现编号冲突或预算不足。
     if not isinstance(calls, list) or len(calls) > remaining:
         raise QueryError(f"已达到 {TOOL_LIMIT} 次工具执行上限，已拦截后续调用。")
@@ -101,17 +116,24 @@ def _validate_calls(calls, remaining: int, number: int, repository: str):
         if not isinstance(function, dict):
             raise QueryError("缺少函数调用信息。")
         name = function.get("name")
+        raw = function.get("arguments")
+        # 仅允许补全空参数对象。已有编号冲突、额外字段和非法工具一律拒绝。
+        if (
+            missing is not None
+            and isinstance(raw, str)
+            and re.fullmatch(r"\s*\{\s*\}\s*", raw)
+        ):
+            missing.add(identifier)
+            raw = json.dumps({"pr_number": number})
         try:
-            arguments = validate_call(
-                name, function.get("arguments"), number, repository
-            )
+            arguments = validate_call(name, raw, number, repository)
         except ValueError as error:
             raise QueryError(str(error)) from error
         batch[identifier] = (name, arguments)
     return batch
 
 
-async def _query(run: Run, question: str, github_token: str | None) -> str:
+async def _query(run: Run, question: str, github_token: str | None, review=None) -> str:
     repository = run.history.repository_for(run.task_id)
     try:
         number = extract_pr(question, repository)
@@ -152,8 +174,11 @@ async def _query(run: Run, question: str, github_token: str | None) -> str:
                     raise QueryError("模型未返回查询说明。")
                 return summary
             # 参数是嵌套 JSON 字符串。整批校验通过前，不能把原文写入事件。
+            missing = set()
             try:
-                batch = _validate_calls(calls, remaining, number, repository)
+                batch = _validate_calls(
+                    calls, remaining, number, repository, missing if review else None
+                )
             except QueryError:
                 run.record("model_reply", {"error": "invalid_tool_calls"})
                 raise
@@ -163,7 +188,11 @@ async def _query(run: Run, question: str, github_token: str | None) -> str:
                     "type": "function",
                     "function": {
                         "name": name,
-                        "arguments": json.dumps({"pr_number": arguments["pr_number"]}),
+                        "arguments": (
+                            "{}"
+                            if identifier in missing
+                            else json.dumps({"pr_number": arguments["pr_number"]})
+                        ),
                     },
                 }
                 for identifier, (name, arguments) in batch.items()
@@ -171,7 +200,17 @@ async def _query(run: Run, question: str, github_token: str | None) -> str:
             run.record("model_reply", reply)
             messages.append(reply)
             # 执行次数按工具调用累计。同一条回复中的多个调用各占一次，按 ID 匹配结果。
-            for identifier, (name, arguments) in batch.items():
+            for index, (identifier, (name, arguments)) in enumerate(batch.items()):
+                if review and not await review(
+                    run, name, number, identifier in missing
+                ):
+                    run.declined = True
+                    return "已拒绝本次工具操作，未执行该步骤。"
+                if identifier in missing:
+                    # 原始回复记录保留空对象。仅在确认后补全后续请求的上下文。
+                    reply["tool_calls"][index]["function"]["arguments"] = json.dumps(
+                        {"pr_number": number}
+                    )
                 remaining -= 1
                 run.record("tool_request", {"name": name, "arguments": arguments})
                 result = await call_tool(session, name, arguments)
@@ -203,14 +242,30 @@ async def run_query(
     progress: Progress | None = None,
     config: ModelConfig | None = None,
     github_token: str | None = None,
+    thread_id: str | None = None,
+    parent_id: str | None = None,
+    prompt: str | None = None,
+    experiment: bool = False,
+    review=None,
 ) -> dict:
     """执行一次查询。调用方可传入提交时的单调时钟读数，将进程启动计入预算。"""
     if started is None:
         started = monotonic()
     # 在请求模型前绑定仓库，模型只能选择工具并提供编号。
     repository = validate_repository(repository)
-    run = Run(history, repository, question, started, progress, config)
-    worker = asyncio.create_task(_query(run, question, github_token))
+    run = Run(
+        history,
+        repository,
+        question,
+        started,
+        progress,
+        config,
+        thread_id,
+        parent_id,
+        prompt=prompt,
+        experiment=experiment,
+    )
+    worker = asyncio.create_task(_query(run, question, github_token, review))
     try:
         remaining = run.limit - (monotonic() - started)
         # wait 超时时保留工作任务的控制权，先写入终态再取消，防止迟到结果覆盖超时。
@@ -222,7 +277,7 @@ async def run_query(
             run.record("error", {"message": detail})
             run.finish("failed", detail)
         else:
-            run.finish("succeeded", worker.result())
+            run.finish("cancelled" if run.declined else "succeeded", worker.result())
     except TimeoutError:
         run.finish("timeout", f"任务超过 {run.limit} 秒。")
     except asyncio.CancelledError:

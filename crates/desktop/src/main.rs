@@ -6,6 +6,7 @@ mod caption;
 mod credentials;
 mod diagnostics;
 mod github;
+mod local_data;
 mod models;
 #[cfg(windows)]
 mod windows;
@@ -16,9 +17,10 @@ use bridge::{Agent, Progress, Queries, Signal};
 use models::{Environment, Models, Thinking};
 use serde_json::{Value, json};
 use tauri::{Manager, State, WindowEvent, ipc::Channel};
-use traceable_mcp_server::{PullRequest, PullRequestPage, pr_url};
+use traceable_mcp_server::{PullRequest, PullRequestPage, Selection, pr_url};
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn ask_llm(
     agent: State<'_, Agent>,
     models: State<'_, Models>,
@@ -26,16 +28,67 @@ async fn ask_llm(
     thread_id: String,
     model_revision: String,
     thinking: Option<Thinking>,
+    access: State<'_, github::Access>,
+    target: Option<Selection>,
 ) -> Result<Value, String> {
     let config = models
         .snapshot_for(&model_revision)?
         .with_thinking(thinking)?;
-    agent.chat(prompt, thread_id, config).await
+    if let Some(selection) = target {
+        // 在发送时重新解析可移动的引用，以本轮的实际 SHA 为准。
+        let snapshot = access.client()?.resolve_selection(selection).await?;
+        agent
+            .chat_with_target(prompt, thread_id, config, Some(snapshot))
+            .await
+    } else {
+        agent.chat(prompt, thread_id, config).await
+    }
 }
 
 #[tauri::command]
-async fn chat_threads(agent: State<'_, Agent>) -> Result<Value, String> {
-    agent.read(json!({"action":"threads"})).await
+async fn chat_threads(agent: State<'_, Agent>, keyword: Option<String>) -> Result<Value, String> {
+    agent
+        .read(json!({"action":"threads","keyword":keyword}))
+        .await
+}
+
+#[tauri::command]
+async fn selection_options(
+    access: State<'_, github::Access>,
+    target: Selection,
+    page: i32,
+) -> Result<Value, String> {
+    access.client()?.selection_options(target, page).await
+}
+
+#[tauri::command]
+async fn bind_repository(
+    agent: State<'_, Agent>,
+    access: State<'_, github::Access>,
+    id: String,
+    target: Selection,
+) -> Result<Value, String> {
+    let snapshot = access.client()?.resolve_selection(target).await?;
+    agent.read(json!({"action":"change_thread","id":id,"operation":"bind","value":snapshot["repository"]})).await?;
+    Ok(snapshot)
+}
+
+#[tauri::command]
+async fn change_thread(
+    agent: State<'_, Agent>,
+    id: String,
+    operation: String,
+    value: Value,
+) -> Result<Value, String> {
+    if !matches!(
+        operation.as_str(),
+        "rename" | "pinned" | "archived" | "delete"
+    ) {
+        return Err("无效的会话操作。".into());
+    }
+    agent
+        .read(json!({"action":"change_thread","id":id,"operation":operation,"value":value}))
+        .await
 }
 
 #[tauri::command]
@@ -62,6 +115,8 @@ async fn query_pr(
     pr_number: i32,
     question: String,
     thread_id: Option<String>,
+    parent_id: Option<String>,
+    confirm_tools: Option<bool>,
     model_revision: String,
     thinking: Option<Thinking>,
     on_progress: Channel<Progress>,
@@ -74,7 +129,8 @@ async fn query_pr(
     // 对话保留原始提问，执行记录保留包含所选 PR 编号的完整问题。
     let request = json!({
         "action":"query", "repository":repository, "thread_id":thread_id, "github_token":access.token()?,
-        "prompt":question, "question":agent_question(pr_number, &question)?
+        "prompt":question, "question":agent_question(pr_number, &question)?, "parent_id":parent_id,
+        "interactive":true, "confirm_tools":confirm_tools.unwrap_or(false)
     });
     let config = models
         .snapshot_for(&model_revision)?
@@ -91,6 +147,33 @@ async fn query_pr(
 #[tauri::command]
 fn cancel_query(queries: State<'_, Queries>) -> Result<(), String> {
     queries.signal(Signal::Cancel)
+}
+
+#[tauri::command]
+fn decide_query(
+    queries: State<'_, Queries>,
+    ticket: u64,
+    approve: bool,
+    number: i32,
+) -> Result<(), String> {
+    queries.signal(Signal::Decide {
+        ticket,
+        approve,
+        number,
+    })
+}
+
+#[tauri::command]
+async fn pr_file_diff(
+    access: State<'_, github::Access>,
+    repository: String,
+    number: i32,
+    filename: String,
+) -> Result<Value, String> {
+    access
+        .client()?
+        .file_diff(&repository, number, &filename)
+        .await
 }
 
 #[tauri::command]
@@ -197,9 +280,15 @@ fn main() {
             github::check_github_connection,
             ask_llm,
             chat_threads,
+            local_data::manage_data,
+            bind_repository,
+            selection_options,
+            change_thread,
             chat_detail,
             query_pr,
             cancel_query,
+            decide_query,
+            pr_file_diff,
             pr_tools,
             query_history,
             query_detail,

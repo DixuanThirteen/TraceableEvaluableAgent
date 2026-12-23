@@ -27,6 +27,11 @@ const FORMAT_ERROR: &str = "Python 服务返回的数据格式有误。";
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Signal {
     Running,
+    Decide {
+        ticket: u64,
+        approve: bool,
+        number: i32,
+    },
     Cancel,
     Close,
 }
@@ -48,6 +53,11 @@ impl Queries {
 
     pub fn signal(&self, signal: Signal) -> Result<(), String> {
         if let Some(sender) = self.0.lock().map_err(|_| IO_ERROR)?.as_ref() {
+            if matches!(signal, Signal::Decide { .. })
+                && matches!(*sender.borrow(), Signal::Cancel | Signal::Close)
+            {
+                return Err("任务已停止。".into());
+            }
             let _ = sender.send(signal);
         }
         Ok(())
@@ -58,6 +68,18 @@ impl Queries {
 pub struct Progress {
     task_id: String,
     kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    budget: Option<Budget>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Budget {
+    step: u32,
+    remaining: u32,
+    limit: u32,
+    milliseconds: u64,
+    tool: Option<String>,
+    ticket: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -197,11 +219,16 @@ impl Agent {
     }
 
     pub async fn read(&self, request: Value) -> Result<Value, String> {
+        let seconds = if request["action"] == "local_data" {
+            120
+        } else {
+            15
+        };
         exchange(
             &mut self.command(Entry::Desktop),
             request,
             None,
-            Duration::from_secs(15),
+            Duration::from_secs(seconds),
             |_| Ok(()),
         )
         .await
@@ -267,8 +294,23 @@ async fn control(mut stdin: impl AsyncWrite + Unpin, signals: &mut watch::Receiv
     // 主动取消时写入控制消息，保持管道打开，等待 Python 保存并返回终态。
     // 关闭窗口时直接释放写端，Python 通过 EOF 识别连接中断。
     while signals.changed().await.is_ok() {
-        if *signals.borrow() == Signal::Close
-            || stdin.write_all(b"{\"action\":\"cancel\"}\n").await.is_err()
+        let signal = *signals.borrow_and_update();
+        let message = match signal {
+            Signal::Running => continue,
+            Signal::Close => break,
+            Signal::Cancel => json!({"action":"cancel"}),
+            Signal::Decide {
+                ticket,
+                approve,
+                number,
+            } => {
+                json!({"action":"decide", "ticket":ticket, "approve":approve, "number":number})
+            }
+        };
+        if stdin
+            .write_all(format!("{message}\n").as_bytes())
+            .await
+            .is_err()
             || stdin.flush().await.is_err()
         {
             break;
@@ -348,12 +390,22 @@ impl Agent {
         thread_id: String,
         config: Snapshot,
     ) -> Result<Value, String> {
+        self.chat_with_target(prompt, thread_id, config, None).await
+    }
+
+    pub async fn chat_with_target(
+        &self,
+        prompt: String,
+        thread_id: String,
+        config: Snapshot,
+        target: Option<Value>,
+    ) -> Result<Value, String> {
         let mut child = self.command(Entry::Chat).spawn().map_err(|_| START_ERROR)?;
         #[cfg(windows)]
         let _job = crate::windows::supervise(&child)?;
         let limit = Duration::from_secs(config.timeout_seconds() + 15);
         let request = json!({
-            "prompt": prompt, "thread_id": thread_id,
+            "prompt": prompt, "thread_id": thread_id, "target":target,
             "model_config": config.into_agent_request(),
         })
         .to_string();
@@ -473,7 +525,7 @@ assert 'synthetic-check' not in str(sys.argv) + str(os.environ)
 import asyncio
 from pathlib import Path
 from traceable_agent import desktop, agent
-async def wait(run, question, github_token):
+async def wait(run, question, github_token, review=None):
     await asyncio.Event().wait()
 agent._query = wait
 desktop.main(Path(":memory:"))
@@ -498,6 +550,62 @@ desktop.main(Path(":memory:"))
             .await
             .unwrap();
             assert_eq!(task["status"], expected);
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires uv sync --locked in app"]
+    async fn interactive_decisions_match_saved_steps() {
+        // 替换联网部分，使用真实的双向控制管道、确认逻辑与事件记录。
+        let script = r#"
+from pathlib import Path
+from traceable_agent import desktop, agent
+async def offline(run, question, github_token, review):
+    run.record("validated", {"pr_number": 42})
+    assert await review(run, "get_pr_overview", 42, True)
+    run.record("tool_request", {"name": "get_pr_overview"})
+    run.declined = not await review(run, "list_pr_files", 42, False)
+    return "done"
+agent._query = offline
+desktop.main(Path(":memory:"))
+"#;
+        let queries = Queries::default();
+        let steps = RefCell::new(Vec::new());
+        let task = exchange(
+            piped(python()).args(["-c", script]),
+            json!({"action":"query","repository":"foo/bar","question":"PR #42",
+                "interactive":true,"confirm_tools":true}),
+            Some((&queries, Instant::now())),
+            Duration::from_secs(30),
+            |progress| {
+                let budget = progress.budget.unwrap();
+                let mut steps = steps.borrow_mut();
+                assert_eq!(budget.step as usize, steps.len());
+                if let Some(ticket) = budget.ticket {
+                    let approve = progress.kind == "needs_number";
+                    assert_eq!(budget.remaining, if approve { 2 } else { 1 });
+                    queries
+                        .signal(Signal::Decide {
+                            ticket,
+                            approve,
+                            number: 42,
+                        })
+                        .unwrap();
+                }
+                steps.push(progress.kind);
+                Ok(())
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(task["status"], "cancelled");
+        let events = task["events"].as_array().unwrap();
+        let steps = steps.into_inner();
+        assert_eq!(steps[0], "started");
+        assert_eq!(steps.len(), events.len() + 1);
+        assert_eq!(steps.last().unwrap(), "declined");
+        for (event, kind) in events.iter().zip(&steps[1..]) {
+            assert_eq!(event["kind"], kind.as_str());
         }
     }
 

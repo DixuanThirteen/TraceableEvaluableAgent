@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, useTemplateRef } from 'vue'
-import { Bell, Check, Database, GitBranch, Info, Palette, Pencil, Plus, SlidersHorizontal, Trash2, X } from '@lucide/vue'
+import { Bell, Check, Database, GitBranch, HardDrive, Info, Palette, Pencil, Plus, SlidersHorizontal, Trash2, X } from '@lucide/vue'
+import LocalDataSettings from './LocalDataSettings.vue'
 import AboutSettings from './AboutSettings.vue'
 import AppearanceSettings from './AppearanceSettings.vue'
 import { checkSaved, modelCheck, forgetCheck } from '../connections'
@@ -9,8 +10,9 @@ import GithubSettings from './GithubSettings.vue'
 import { endpoint, type ModelSettings, type Profile } from '../useModelSettings'
 import ModelProfileEditor from './ModelProfileEditor.vue'
 
-const props = defineProps<{ settings: ModelSettings }>()
-defineEmits<{ close: [] }>()
+const props = defineProps<{ settings: ModelSettings; activeTask?: boolean }>()
+defineEmits<{ close: []; dataChanged: [removed: string[]] }>()
+const dataBusy = ref(false)
 const dialog = useTemplateRef('dialog')
 const tabs = [
   { id: 'models', title: '模型配置', icon: SlidersHorizontal },
@@ -18,6 +20,7 @@ const tabs = [
   { id: 'github', title: 'GitHub', icon: GitBranch },
   { id: 'vector', title: '向量检索', icon: Database },
   { id: 'notify', title: '通知服务', icon: Bell },
+  { id: 'storage', title: '本地数据', icon: HardDrive },
   { id: 'about', title: '关于', icon: Info },
 ] as const
 type Category = typeof tabs[number]['id']
@@ -36,6 +39,7 @@ const heading = computed(() => {
 })
 
 function selectCategory(next: Category) {
+  if (dataBusy.value) return
   category.value = next
   dialog.value?.querySelector<HTMLButtonElement>('#' + next + '-tab')?.focus()
   if (next === 'about') openedAbout.value = true
@@ -86,7 +90,7 @@ function confirm(profile: Profile, operation: 'clear' | 'remove') {
 }
 
 function cancel(event: Event) {
-  if (props.settings.busy) event.preventDefault()
+  if (props.settings.busy || dataBusy.value) event.preventDefault()
   else if (category.value === 'models' && (editing.value || action.value)) {
     event.preventDefault()
     reset()
@@ -123,7 +127,7 @@ onMounted(async () => {
     </div>
     <header>
       <h3>{{ heading }}</h3>
-      <button class="icon-button trailing" aria-label="关闭设置" :disabled="settings.busy" @click="dialog?.close()"><X :size="18" /></button>
+      <button class="icon-button trailing" aria-label="关闭设置" :disabled="settings.busy || dataBusy" @click="dialog?.close()"><X :size="18" /></button>
     </header>
     <!-- 切换时保留未提交的表单。窗口关闭时编辑器随之卸载，并清空密码框。 -->
     <div ref="modelPanel" class="body" id="models-panel" role="tabpanel" aria-labelledby="models-tab" :inert="category !== 'models'">
@@ -198,6 +202,10 @@ onMounted(async () => {
       <p class="muted">通知服务尚未接入。测试发送前需单独预览内容并确认收件目标。</p>
       <section>发送渠道<p class="model">未配置</p></section>
       <section>已验证的目标<p class="model">暂无</p></section>
+    </div>
+    <div class="body" id="storage-panel" role="tabpanel" aria-labelledby="storage-tab" :inert="category !== 'storage'">
+      <LocalDataSettings v-if="category === 'storage'" :active-task="!!activeTask"
+        @busy="dataBusy = $event" @changed="$emit('dataChanged', $event)" />
     </div>
     <div class="body" id="about-panel" role="tabpanel" aria-labelledby="about-tab" :inert="category !== 'about'">
       <AboutSettings v-if="openedAbout" />

@@ -1,5 +1,7 @@
 // 桌面 PR 选择框和 MCP 工具共用公开仓库校验、HTTP 客户端和错误处理。
 mod details;
+mod selection;
+pub use selection::Selection;
 
 pub use details::VerifiedPull;
 use std::time::Duration;
@@ -272,6 +274,43 @@ impl GitHub {
             return Err("GitHub 返回的 PR 编号与查询不符。".into());
         }
         Ok(pull)
+    }
+
+    // 仅在用户展开时读取当前差异。文件名用于精确匹配，不参与 URL 拼接。
+    // 预览与原任务证据分离，不写进历史，也不发送给模型。
+    pub async fn file_diff(
+        &self,
+        repository: &str,
+        number: i32,
+        filename: &str,
+    ) -> Result<Value, String> {
+        validate_pr(repository, number)?;
+        if filename.is_empty() {
+            return Err("缺少文件路径。".into());
+        }
+        #[derive(Deserialize)]
+        struct FileDiff {
+            filename: String,
+            patch: Option<String>,
+            additions: u64,
+            deletions: u64,
+        }
+        let files: Vec<FileDiff> = self
+            .get(repository, &format!("/{number}/files?per_page=100"))
+            .await?
+            .json()
+            .await
+            .map_err(|_| "GitHub 文件差异格式无效。")?;
+        let file = files
+            .into_iter()
+            .find(|file| file.filename == filename)
+            .ok_or("当前前 100 个变更文件中没有该路径，PR 可能已更新。请重新查询。")?;
+        let patch = file.patch.unwrap_or_default();
+        let excerpt: String = patch.chars().take(12_000).collect();
+        Ok(json!({
+            "patch": excerpt, "truncated": excerpt.len() < patch.len(),
+            "additions": file.additions, "deletions": file.deletions
+        }))
     }
 
     pub async fn files(&self, query: PrQuery) -> Result<Value, String> {

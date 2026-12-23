@@ -51,23 +51,16 @@ code, pre, .path { font: var(--font-small)/1.65 Consolas, 'Microsoft YaHei UI', 
 .brand { height: 72px; padding: 0 10px; gap: 11px; flex-shrink: 0; font-size: var(--font-title); letter-spacing: -.4px; }
 .brand-icon { display: grid; place-items: center; border-radius: 9px; }
 .brand-icon { width: 31px; height: 31px; background: var(--primary); color: var(--on-primary); }
-nav, .history-list { display: grid; gap: 4px; }
+nav { display: grid; gap: 4px; }
 nav button, .settings-button { justify-content: flex-start; padding: var(--row-space) 12px; gap: 11px; color: var(--secondary-text); }
 nav svg { width: 17px; height: 17px; }
-nav button:hover, .settings-button:hover, .icon-button:hover, .history-list button:hover { background: var(--hover); color: var(--strong); }
+nav button:hover, .settings-button:hover, .icon-button:hover { background: var(--hover); color: var(--strong); }
 nav button.active { color: var(--accent); background: var(--tint); font-weight: 600; }
 .recent { margin-top: 20px; min-height: 0; display: flex; flex-direction: column; border-top: 1px solid var(--border); }
 .recent header { padding: 16px 4px 9px 10px; font-size: var(--font-caption); color: var(--muted); }
 .recent p { font-size: var(--font-caption); margin: 6px 10px; }
 .icon-button { width: 28px; height: 28px; color: var(--muted); padding: 0; }
-.history-list { overflow: auto; padding-bottom: 6px; }
-.history-list button { display: block; text-align: left; min-width: 0; padding: var(--row-space) 10px; }
-.history-list button.chosen { background: var(--selected); }
-.history-question, .history-meta span { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
-.history-question { display: block; font-size: var(--font-small); }
 .dot { display: inline-block; width: 6px; height: 6px; background: currentColor; border-radius: 50%; }
-.history-meta { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px; margin: 5px 0 0 15px; color: var(--muted); font-size: var(--font-caption); }
-.history-meta time { font-variant-numeric: tabular-nums; }
 .settings-button { margin-top: auto; font-size: var(--font-small); min-width: 0; }
 .desktop.collapsed { grid-template-columns: 62px minmax(0, 1fr); }
 .collapsed .sidebar { padding-inline: 10px; }

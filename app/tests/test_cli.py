@@ -257,6 +257,62 @@ def apis(monkeypatch):
         yield server
 
 
+@pytest.mark.parametrize("budget,kept", [(8192, 2), (4096, 1), (2048, 0)])
+def test_chat_reports_only_evidence_sent_after_trimming(
+    apis, tmp_path, monkeypatch, capsys, budget, kept
+):
+    db = tmp_path / "history.sqlite3"
+    monkeypatch.setattr(llm_chat, "DEFAULT_DATABASE", db)
+    apis.calls = []
+    ids = []
+    with History(db) as history:
+        # 两轮的回复和证据完全相同，裁剪后只能关联保留下来的任务。
+        for _ in range(2):
+            task = history.start("owner/repo", "PR #42 · files", thread_id="t")
+            ids.append(task)
+            args = {"repository": "owner/repo", "pr_number": 42}
+            history.event(task, "validated", args, 0)
+            history.event(
+                task, "tool_request", {"name": "list_pr_files", "arguments": args}, 0
+            )
+            history.event(
+                task,
+                "tool_result",
+                {
+                    **args,
+                    "source_url": SOURCE,
+                    "incomplete": False,
+                    "files": [
+                        {"filename": "file-marker-" + "x" * 2400, "status": "added"}
+                    ],
+                },
+                1,
+            )
+            history.finish(task, "succeeded", "ok", 2)
+            history.append_turn("t", "files", "ok", task)
+    request = {
+        "thread_id": "t",
+        "prompt": "继续",
+        "model_config": {
+            "api_key": "local-test-credential",
+            "base_url": f"http://127.0.0.1:{apis.server_port}/v1",
+            "model": "mock",
+            "api_type": "chat_completions",
+            "thinking": "default",
+            "generation": {"maxTokens": 128, "contextLength": budget},
+        },
+    }
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(request)))
+    llm_chat.main()
+    reply = json.loads(capsys.readouterr().out)
+    sent = json.dumps(apis.requests[0]["messages"])
+    assert sent.count("file-marker-") == kept
+    assert not any(identifier in sent for identifier in ids)
+    assert reply["execution"]["evidenceTaskIds"] == ids[len(ids) - kept :]
+    with History(db) as history:
+        assert history.conversation("t")[-1]["execution"] == reply["execution"]
+
+
 @pytest.fixture
 def command(monkeypatch, tmp_path, capsys):
     db = tmp_path / "records.sqlite3"
@@ -384,6 +440,7 @@ def test_off_sampling_usage_and_chat_history(
     assert reply["answer"] == "模拟模型摘要"
     assert reply["execution"] == {
         **fields["generation"],
+        "evidenceTaskIds": [],
         "model": "generic",
         "thinking": "off",
         "calls": [

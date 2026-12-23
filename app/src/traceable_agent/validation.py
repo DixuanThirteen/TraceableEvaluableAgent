@@ -10,6 +10,8 @@ TOOL_RESULTS = {
     "list_pr_files": "files",
     "list_pr_comments": "comments",
 }
+
+
 _FILE_STATUSES = {
     "added",
     "removed",
@@ -219,3 +221,68 @@ def valid_result(name: str, arguments: dict, data: dict) -> bool:
         and all(_valid_comment(item, url) for item in result)
         and len({item["id"] for item in result}) == len(result)
     )
+
+
+def history_results(
+    repository: str, question: str, events, *, status: str
+) -> list[dict]:
+    """只接受能与原问题、校验步骤和对应工具请求逐项配对的历史结果。"""
+    events = [
+        (kind, payload)
+        for kind, payload in events
+        if kind in ("validated", "tool_request", "tool_result")
+    ]
+    if not any(kind == "tool_result" for kind, _ in events):
+        return []
+
+    number = extract_pr(question, repository)
+    error = "PR 历史证据与原任务不符或格式损坏。"
+
+    # 旧库中可能只有非成功任务的来源链接。允许回看已核对的链接，不作为模型证据。
+    if status != "succeeded" and events == [
+        (
+            "tool_result",
+            {"source_url": f"https://github.com/{repository}/pull/{number}"},
+        )
+    ]:
+        return []
+
+    def matches(data):
+        # 早期的 validated 事件只记录编号。仓库名的大小写可能与复用的 session 不同。
+        return (
+            isinstance(data, dict)
+            and type(data.get("pr_number")) is int
+            and data["pr_number"] == number
+            and validate_repository(data.get("repository", repository)).lower()
+            == repository.lower()
+        )
+
+    if events[0][0] != "validated" or not matches(events[0][1]):
+        raise ValueError(error)
+    pending = None
+    results = []
+    for kind, payload in events[1:]:
+        if not isinstance(payload, dict) or kind == "validated":
+            raise ValueError(error)
+        if kind == "tool_request":
+            name = payload.get("name")
+            if (
+                pending is not None
+                or not isinstance(name, str)
+                or name not in TOOL_RESULTS
+                or not matches(payload.get("arguments"))
+            ):
+                raise ValueError(error)
+            pending = name
+        else:
+            if pending is None or not matches(payload):
+                raise ValueError(error)
+            args = {"repository": payload.get("repository"), "pr_number": number}
+            if not valid_result(pending, args, payload):
+                raise ValueError(error)
+            results.append(payload)
+            pending = None
+    # 中断或失败任务的最后一次工具请求可能尚无结果。
+    if pending and status == "succeeded":
+        raise ValueError(error)
+    return results
