@@ -58,6 +58,14 @@ function close() {
   trigger.value?.focus()
 }
 
+function escape(event: KeyboardEvent) {
+  // 仅在候选列表展开时拦截 Esc，第二次 Esc 交给外层弹窗。
+  if (!expanded.value) return
+  event.preventDefault()
+  event.stopPropagation()
+  close()
+}
+
 function onBlur(event: FocusEvent) {
   if (!(event.currentTarget as HTMLElement).contains(event.relatedTarget as Node | null)) {
     expanded.value = false
@@ -102,7 +110,7 @@ function confirm(event: KeyboardEvent) {
 </script>
 
 <template>
-  <div class="pr-picker" @focusout="onBlur" @keydown.esc.prevent.stop="close">
+  <div class="pr-picker" @focusout="onBlur" @keydown.esc="escape">
     <span :id="id + '-label'">PR 编号</span>
     <button ref="trigger" type="button" class="field pr-trigger"
       :aria-labelledby="id + '-label ' + id + '-value'" :aria-expanded="expanded" aria-haspopup="listbox"
@@ -157,9 +165,9 @@ function confirm(event: KeyboardEvent) {
 </template>
 
 <style scoped>
-.pr-picker { display: grid; gap: 8px; min-width: 0; font-size: 13px; color: #c2c7d2; }
-.pr-trigger { justify-content: space-between; font-size: 14px; color: #ecedf2; font-variant-numeric: tabular-nums; }
-.pr-trigger:hover:not(:disabled), .pr-trigger[aria-expanded="true"] { border-color: #7097f7; }
+.pr-picker { display: grid; gap: 8px; min-width: 0; font-size: var(--font-small); color: var(--secondary-text); }
+.pr-trigger { justify-content: space-between; font-size: var(--font-body); color: var(--strong); font-variant-numeric: tabular-nums; }
+.pr-trigger:hover:not(:disabled), .pr-trigger[aria-expanded="true"] { border-color: var(--focus); }
 .pr-trigger svg { color: var(--muted); }
 .pr-menu {
   position: absolute;
@@ -167,31 +175,43 @@ function confirm(event: KeyboardEvent) {
   top: calc(100% + 7px);
   left: calc(30% + 14px);
   width: min(480px, 66%);
-  border: 1px solid #3c4250;
+  border: 1px solid var(--control-border);
   border-radius: 11px;
-  background: #1b1e26;
-  box-shadow: 0 15px 36px #0007;
+  background: var(--dialog);
+  box-shadow: 0 15px 36px var(--shadow);
   overflow: hidden;
 }
 .pr-search, footer { display: flex; align-items: center; padding: 9px 12px; gap: 10px; color: var(--muted); }
 .pr-search { border-bottom: 1px solid var(--border); }
-.pr-search input { color: #e7eaf0; }
+.pr-search input { color: var(--text); }
+.pr-search:focus-within, .highlighted { outline: 2px solid var(--focus); outline-offset: -2px; }
 .pr-menu p { padding: 15px 12px; }
 [role=listbox] { overflow: auto; max-height: clamp(120px, 39vh, 360px); overscroll-behavior: contain; }
 [role=option], .lookup { border-radius: 0; width: 100%; justify-content: start; padding: 11px 13px; }
-[role=option]:hover, .highlighted, .lookup:hover { background: #2b3242; }
-[aria-selected=true] { background: #243250; }
-strong { color: #e8ebf4; font-size: 13px; font-weight: 600; }
-.pr-title { flex: 1; text-overflow: ellipsis; overflow: hidden; text-align: left; }
+[role=option]:hover, .highlighted, .lookup:hover { background: var(--button-hover); }
+[aria-selected=true] { background: var(--tint-strong); }
+strong { color: var(--text); font-size: var(--font-small); font-weight: 600; }
+.pr-title { flex: 1; min-width: 0; text-overflow: ellipsis; overflow: hidden; text-align: left; }
 .open { color: var(--green); }
-.merged { color: #c399ff; }
+.merged { color: var(--purple); }
 .closed { color: var(--danger); }
-footer { border-top: 1px solid var(--border); font-size: 12px; justify-content: space-between; }
+footer { border-top: 1px solid var(--border); font-size: var(--font-caption); justify-content: space-between; }
 footer button, .lookup { color: var(--accent); }
 footer button:hover { text-decoration: underline; }
 @media (max-width: 1050px) {
   .pr-menu { top: calc(50% - 1px); left: auto; right: 0; width: min(480px, 100%); }
 }
-.attachment-fields .pr-menu { top: calc(100% + 6px); left: 0; right: 0; width: 100%; }
+.attachment-fields .pr-menu { position: static; width: 100%; grid-column: 1 / -1; }
+.attachment-fields .pr-picker:has(.pr-menu) { display: contents; }
+.attachment-fields .pr-picker:has(.pr-menu) > span { grid-row: 1; grid-column: 2; }
+.attachment-fields .pr-picker:has(.pr-menu) > .pr-trigger { grid-row: 1; grid-column: 2; align-self: end; }
 .attachment-fields [role=listbox] { max-height: clamp(100px, 100dvh - 390px, 280px); }
+@media (max-width: 480px) {
+  .attachment-fields .pr-picker:has(.pr-menu) { display: grid; }
+  .attachment-fields .pr-picker:has(.pr-menu) > :is(span, .pr-trigger) { grid-area: auto; }
+  footer { flex-wrap: wrap; }
+  .lookup { white-space: normal; }
+  [role=option] { flex-wrap: wrap; }
+  .pr-title { order: 1; flex-basis: 100%; white-space: normal; overflow-wrap: anywhere; }
+}
 </style>

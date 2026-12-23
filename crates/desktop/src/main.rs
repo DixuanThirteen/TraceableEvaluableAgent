@@ -1,41 +1,46 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod bridge;
+#[cfg(windows)]
+mod caption;
+mod credentials;
+mod diagnostics;
+mod github;
+mod models;
 #[cfg(windows)]
 mod windows;
 
-use std::{sync::LazyLock, time::Instant};
+use std::time::Instant;
 
-use bridge::{Progress, Queries, Signal};
+use bridge::{Agent, Progress, Queries, Signal};
+use models::{Environment, Models, Thinking};
 use serde_json::{Value, json};
 use tauri::{Manager, State, WindowEvent, ipc::Channel};
-use traceable_mcp_server::{GitHub, PullRequest, PullRequestPage, pr_url};
+use traceable_mcp_server::{PullRequest, PullRequestPage, pr_url};
 
-#[derive(serde::Serialize)]
-struct AppInfo {
-    name: String,
-    version: String,
+#[tauri::command]
+async fn ask_llm(
+    agent: State<'_, Agent>,
+    models: State<'_, Models>,
+    prompt: String,
+    thread_id: String,
+    model_revision: String,
+    thinking: Option<Thinking>,
+) -> Result<Value, String> {
+    let config = models
+        .snapshot_for(&model_revision)?
+        .with_thinking(thinking)?;
+    agent.chat(prompt, thread_id, config).await
 }
 
 #[tauri::command]
-fn get_app_info() -> AppInfo {
-    AppInfo {
-        name: "TraceableEvaluableAgent".to_string(),
-        version: env!("CARGO_PKG_VERSION").to_string(),
-    }
+async fn chat_threads(agent: State<'_, Agent>) -> Result<Value, String> {
+    agent.read(json!({"action":"threads"})).await
 }
 
 #[tauri::command]
-async fn ask_llm(prompt: String, thread_id: String) -> Result<Value, String> {
-    bridge::chat(prompt, thread_id).await
-}
-
-#[tauri::command]
-async fn chat_threads() -> Result<Value, String> {
-    bridge::request(json!({"action":"threads"}), None, |_| Ok(())).await
-}
-
-#[tauri::command]
-async fn chat_detail(id: String) -> Result<Value, String> {
-    bridge::request(json!({"action":"conversation","id":id}), None, |_| Ok(())).await
+async fn chat_detail(agent: State<'_, Agent>, id: String) -> Result<Value, String> {
+    agent.read(json!({"action":"conversation","id":id})).await
 }
 
 // 桌面表单分开收集编号和问题，交给 Agent 时合成与命令行一致的查询文本。
@@ -51,26 +56,36 @@ fn agent_question(pr_number: i32, question: &str) -> Result<String, &'static str
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn query_pr(
     repository: String,
     pr_number: i32,
     question: String,
     thread_id: Option<String>,
+    model_revision: String,
+    thinking: Option<Thinking>,
     on_progress: Channel<Progress>,
     queries: State<'_, Queries>,
+    access: State<'_, github::Access>,
+    agent: State<'_, Agent>,
+    models: State<'_, Models>,
 ) -> Result<Value, String> {
     let started = Instant::now();
     // 对话保留原始提问，执行记录保留包含所选 PR 编号的完整问题。
     let request = json!({
-        "action":"query", "repository":repository, "thread_id":thread_id,
+        "action":"query", "repository":repository, "thread_id":thread_id, "github_token":access.token()?,
         "prompt":question, "question":agent_question(pr_number, &question)?
     });
-    bridge::request(request, Some((&queries, started)), |progress| {
-        on_progress
-            .send(progress)
-            .map_err(|_| "无法向窗口发送进度。")
-    })
-    .await
+    let config = models
+        .snapshot_for(&model_revision)?
+        .with_thinking(thinking)?;
+    agent
+        .query(request, config, &queries, started, |progress| {
+            on_progress
+                .send(progress)
+                .map_err(|_| "无法向窗口发送进度。")
+        })
+        .await
 }
 
 #[tauri::command]
@@ -79,34 +94,36 @@ fn cancel_query(queries: State<'_, Queries>) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn pr_tools() -> Result<Value, String> {
-    bridge::request(json!({"action":"pr_tools"}), None, |_| Ok(())).await
+async fn pr_tools(agent: State<'_, Agent>) -> Result<Value, String> {
+    agent.read(json!({"action":"pr_tools"})).await
 }
 
 #[tauri::command]
-async fn query_history() -> Result<Value, String> {
-    bridge::request(json!({"action":"history"}), None, |_| Ok(())).await
+async fn query_history(agent: State<'_, Agent>) -> Result<Value, String> {
+    agent.read(json!({"action":"history"})).await
 }
 
 #[tauri::command]
-async fn query_detail(id: String) -> Result<Value, String> {
-    bridge::request(json!({"action":"show", "id":id}), None, |_| Ok(())).await
-}
-
-// 选择框跨页复用匿名客户端。浏览 PR 只消耗 GitHub 请求额度，不占用 Agent 的工具次数。
-fn github() -> Result<&'static GitHub, &'static str> {
-    static CLIENT: LazyLock<Result<GitHub, &'static str>> = LazyLock::new(GitHub::new);
-    CLIENT.as_ref().map_err(|message| *message)
+async fn query_detail(agent: State<'_, Agent>, id: String) -> Result<Value, String> {
+    agent.read(json!({"action":"show", "id":id})).await
 }
 
 #[tauri::command]
-async fn list_pull_requests(repository: String, page: i32) -> Result<PullRequestPage, String> {
-    github()?.list_pull_requests(&repository, page).await
+async fn list_pull_requests(
+    access: State<'_, github::Access>,
+    repository: String,
+    page: i32,
+) -> Result<PullRequestPage, String> {
+    access.client()?.list_pull_requests(&repository, page).await
 }
 
 #[tauri::command]
-async fn get_pull_request(repository: String, number: i32) -> Result<PullRequest, String> {
-    github()?.get_pull_request(&repository, number).await
+async fn get_pull_request(
+    access: State<'_, github::Access>,
+    repository: String,
+    number: i32,
+) -> Result<PullRequest, String> {
+    access.client()?.get_pull_request(&repository, number).await
 }
 
 fn source_url(repository: &str, number: i32, comment_id: Option<u64>) -> Result<String, String> {
@@ -132,8 +149,29 @@ fn open_pr(repository: String, number: i32, comment_id: Option<u64>) -> Result<(
 }
 
 fn main() {
+    let environment = Environment::at_startup();
     tauri::Builder::default()
         .manage(Queries::default())
+        .manage(github::Access::default())
+        .setup(move |app| {
+            #[cfg(windows)]
+            if let Some(window) = app.get_webview_window("main") {
+                caption::hide_branding(&window)?;
+            }
+            let agent = if tauri::is_dev() {
+                Agent::Development {
+                    data: bridge::workspace().join("data").join("local"),
+                }
+            } else {
+                Agent::Installed {
+                    resources: app.path().resource_dir()?,
+                    data: app.path().app_local_data_dir()?,
+                }
+            };
+            app.manage(Models::new(agent.data_dir(), environment));
+            app.manage(agent);
+            Ok(())
+        })
         .on_window_event(|window, event| {
             if matches!(
                 event,
@@ -143,7 +181,20 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            get_app_info,
+            #[cfg(windows)]
+            caption::sidebar_button,
+            diagnostics::get_app_info,
+            diagnostics::export_diagnostics,
+            models::get_model_settings,
+            models::save_model_profile,
+            models::select_model_profile,
+            models::delete_model_profile,
+            models::clear_model_key,
+            models::list_model_ids,
+            models::check_model_connection,
+            github::get_github_settings,
+            github::save_github_token,
+            github::check_github_connection,
             ask_llm,
             chat_threads,
             chat_detail,

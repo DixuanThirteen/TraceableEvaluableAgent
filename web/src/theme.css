@@ -1,0 +1,122 @@
+/* 颜色只在此处定义。界面和图表根据语义取色，字号随根字号一起缩放。 */
+:root {
+  --font-caption: .857143rem;
+  --font-small: .928571rem;
+  --font-body: 1rem;
+  --font-label: 1.071429rem;
+  --font-heading: 1.142857rem;
+  --font-title: 1.285714rem;
+  --font-xl: 1.357143rem;
+  --density: 1;
+  --row-space: calc(10px * var(--density));
+  --space: calc(16px * var(--density));
+  --on-primary: #fff;
+  --slider: #0088ff;
+  --slider-stop: #ffffff80;
+  --spinner: #ffffff65;
+  --preview-light: #ffffff;
+  --preview-light-rail: #edf1f8;
+  --preview-light-line: #b9c8db;
+  --preview-dark: #1e222a;
+  --preview-dark-rail: #151820;
+  --preview-dark-line: #515968;
+  --chart-1: var(--accent);
+  --chart-2: var(--green);
+  --chart-3: var(--warning);
+  --chart-4: var(--purple);
+  --chart-5: var(--danger);
+  --chart-grid: var(--border);
+  --chart-label: var(--secondary-text);
+}
+:root[data-density="compact"] { --density: .75; }
+:root[data-density="relaxed"] { --density: 1.25; }
+
+:root, :root[data-theme="dark"] {
+  color-scheme: dark;
+  --canvas: #111318;
+  --sidebar: #17191f;
+  --panel: #191c23;
+  --dialog: #1b1e26;
+  --rail: #272b33;
+  --card: #161920;
+  --field: #14171d;
+  --button: #20242d;
+  --button-hover: #2d323e;
+  --hover: #ffffff0f;
+  --selected: #3c4351;
+  --tint: #253451;
+  --tint-strong: #304977;
+  --tint-border: #506fa4;
+  --border: #343a46;
+  --control-border: #495365;
+  --text: #e7eaf0;
+  --strong: #fff;
+  --secondary-text: #c0c9da;
+  --muted: #a7b2c4;
+  --accent: #a6c4ff;
+  --green: #73dab3;
+  --warning: #ffca84;
+  --danger: #ff9b9b;
+  --purple: #c5a5ff;
+  --violet: #d99aff;
+  --primary: #3865cc;
+  --primary-hover: #315cbf;
+  --focus: #8fb4ff;
+  --focus-halo: #6297ff33;
+  --scrollbar: #576175;
+  --composer: #24272f;
+  --user-text: #e5efff;
+  --user-bg: #183e73;
+  --code-bg: #101217;
+  --code-text: #ccdaef;
+  --popover: #292c33;
+  --track: #494e59;
+  --scrim: #070910a8;
+  --shadow: #0006;
+  --shadow-soft: #0003;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --canvas: #fff;
+  --sidebar: #f5f7fb;
+  --panel: #f3f6fb;
+  --dialog: #fff;
+  --rail: #f3f5f8;
+  --card: #f8f9fc;
+  --field: #fff;
+  --button: #f6f8fc;
+  --button-hover: #e7edf6;
+  --hover: #294a8610;
+  --selected: #dfe6f0;
+  --tint: #e6efff;
+  --tint-strong: #dbe8ff;
+  --tint-border: #9bb8ee;
+  --border: #dce1ea;
+  --control-border: #b1bccd;
+  --text: #1c2433;
+  --strong: #0e1524;
+  --secondary-text: #3b485e;
+  --muted: #536178;
+  --accent: #2053ac;
+  --green: #086744;
+  --warning: #874701;
+  --danger: #ae2739;
+  --purple: #6842ad;
+  --violet: #822ca8;
+  --primary: #295bc8;
+  --primary-hover: #1f4ca6;
+  --focus: #1e59cc;
+  --focus-halo: #306ae522;
+  --scrollbar: #aab4c5;
+  --composer: #f8f9fc;
+  --user-text: #153970;
+  --user-bg: #e3eeff;
+  --code-bg: #f2f5fa;
+  --code-text: #223552;
+  --popover: #fff;
+  --track: #d2dae6;
+  --scrim: #12203b52;
+  --shadow: #10233f25;
+  --shadow-soft: #10233f19;
+}

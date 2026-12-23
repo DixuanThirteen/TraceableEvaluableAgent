@@ -28,6 +28,12 @@ def _parser() -> argparse.ArgumentParser:
     query.add_argument(
         "question", help="在问题中指定一个 PR，例如“PR #42 的主讨论区有哪些评论？”"
     )
+    experiment = commands.add_parser(
+        "experiment", help="冻结一次模型配置，依次运行一组 PR 问题"
+    )
+    experiment.add_argument("--repo", required=True, help="公开仓库 owner/repo")
+    experiment.add_argument("--thinking", help="本批次的思考方式，省略时使用模型默认值")
+    experiment.add_argument("questions", nargs="+", help="每项问题须指定一个 PR 编号")
     commands.add_parser("history", help="列出最近 20 条任务")
     show = commands.add_parser("show", help="按任务 ID 查看完整记录（JSON）")
     show.add_argument("id")
@@ -139,6 +145,14 @@ def main() -> int:
                     print("找不到该任务。", file=sys.stderr)
                     return 1
                 print(json.dumps(task, ensure_ascii=False, indent=2))
+            elif args.command == "experiment":
+                from .experiment import Experiment
+
+                batch = Experiment.freeze(thinking=args.thinking)
+                succeeded = asyncio.run(
+                    batch.run(history, args.repo, args.questions, on_result=_display)
+                )
+                return 0 if succeeded else 1
             else:
                 from .agent import run_query
 

@@ -22,7 +22,7 @@ os.environ["LLM_API_KEY"] = "test-secret"
 if sys.argv[2] == "query":
     from traceable_agent import agent
 
-    async def offline_query(run, question):
+    async def offline_query(run, question, github_token):
         run.record("validated", {"pr_number": 42})
         if question == "wait":
             await asyncio.Event().wait()

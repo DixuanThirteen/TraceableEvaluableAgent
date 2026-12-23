@@ -1,3 +1,16 @@
+import type { Generation, Thinking } from './thinking'
+
+export interface Execution extends Generation {
+  model: string
+  thinking: Thinking
+  calls: {
+    model: string
+    promptTokens: number | null
+    completionTokens: number | null
+    totalTokens: number | null
+  }[]
+}
+
 export interface TaskSummary {
   id: string
   repository: string
@@ -6,6 +19,7 @@ export interface TaskSummary {
   status: 'running' | 'succeeded' | 'failed' | 'timeout' | 'cancelled' | 'interrupted'
   elapsed_ms: number | null
   detail: string
+  execution?: Execution
 }
 
 export interface QueryEvent {

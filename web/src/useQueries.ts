@@ -1,6 +1,7 @@
 import { Channel, invoke } from '@tauri-apps/api/core'
 import { ref, shallowRef } from 'vue'
 import { validPrNumber, validRepository, type Progress, type Task } from './query'
+import type { Thinking } from './thinking'
 
 export interface Attachment { repository: string; number: number }
 
@@ -10,7 +11,7 @@ export function useQueries() {
   const progress = shallowRef<Progress | null>(null)
   let revision = 0
 
-  async function submit(threadId: string, attachment: Attachment, prompt: string): Promise<Task> {
+  async function submit(threadId: string, attachment: Attachment, prompt: string, thinking?: Thinking, modelRevision?: string): Promise<Task> {
     if (running.value) throw new Error('已有 PR 查询正在执行。')
     const repository = attachment.repository.trim()
     const question = prompt.trim()
@@ -28,7 +29,7 @@ export function useQueries() {
         if (version === revision && running.value) progress.value = message
       })
       return await invoke<Task>('query_pr', {
-        threadId, repository, prNumber: attachment.number, question, onProgress,
+        threadId, repository, prNumber: attachment.number, question, thinking, modelRevision, onProgress,
       })
     } finally {
       running.value = cancelling.value = false

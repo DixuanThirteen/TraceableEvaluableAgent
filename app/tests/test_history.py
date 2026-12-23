@@ -118,3 +118,21 @@ def test_short_placeholder_does_not_change_tool_schema(tmp_path, monkeypatch):
         payload = {"files": [{"filename": "新文件🌳"}]}
         history.event(task, "tool_result", payload, 15)
         assert history.get(task)["events"][0]["payload"] == payload
+
+
+def test_single_letter_placeholder_preserves_tool_results_and_redacts_auth(tmp_path):
+    with History(tmp_path / "history.sqlite") as history:
+        task = history.start("alpha/project", "PR #42 changed files", secret="a")
+        payload = {
+            "files": [{"filename": "main/a.py", "status": "added"}],
+            "source_url": "https://github.com/alpha/project/pull/42",
+        }
+        history.event(task, "tool_result", payload, 10)
+        history.event(task, "model_reply", {"content": "a"}, 20)
+        history.finish(task, "succeeded", 'a file added. {"api_key": "a"}', 30)
+        saved = history.get(task)
+        assert saved["repository"] == "alpha/project"
+        assert saved["question"] == "PR #42 changed files"
+        assert saved["events"][0]["payload"] == payload
+        assert saved["events"][1]["payload"] == {"content": "[REDACTED]"}
+        assert saved["detail"] == 'a file added. {"api_key": "[REDACTED]"}'

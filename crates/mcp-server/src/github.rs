@@ -1,4 +1,4 @@
-// 桌面 PR 选择框和 MCP 工具共用仓库校验、匿名 HTTP 客户端和错误处理。
+// 桌面 PR 选择框和 MCP 工具共用公开仓库校验、HTTP 客户端和错误处理。
 mod details;
 
 pub use details::VerifiedPull;
@@ -124,6 +124,7 @@ struct ChangedFile {
 pub struct GitHub {
     client: Client,
     api: String,
+    authenticated: bool,
 }
 
 impl GitHub {
@@ -131,13 +132,36 @@ impl GitHub {
         Self::with_origin(api_origin()?)
     }
 
+    pub fn with_token(token: &str) -> Result<Self, &'static str> {
+        // 已绑定的凭据永远不发送到调试环境覆盖的地址。
+        Self::build("https://api.github.com".into(), Some(token))
+    }
+
     fn with_origin(api: String) -> Result<Self, &'static str> {
+        Self::build(api, None)
+    }
+
+    fn build(api: String, token: Option<&str>) -> Result<Self, &'static str> {
         // 仓库发生迁移时交由用户重新确认。重试由 Agent 统一计入执行预算。
         let mut client = Client::builder()
             .user_agent(concat!("traceable-mcp-server/", env!("CARGO_PKG_VERSION")))
             .redirect(redirect::Policy::none())
             .retry(retry::never())
             .timeout(Duration::from_secs(20));
+        if let Some(token) = token {
+            if token.is_empty()
+                || token.len() > 2560
+                || !token.bytes().all(|b| b.is_ascii_graphic())
+            {
+                return Err("GitHub 令牌格式无效。");
+            }
+            let mut headers = header::HeaderMap::new();
+            let mut value = header::HeaderValue::from_str(&format!("Bearer {token}"))
+                .map_err(|_| "GitHub 令牌格式无效。")?;
+            value.set_sensitive(true);
+            headers.insert(header::AUTHORIZATION, value);
+            client = client.default_headers(headers);
+        }
         if api.starts_with("http://") {
             // 本机模拟请求绕过系统代理，确保测试数据只发往回环地址。
             client = client.no_proxy();
@@ -145,6 +169,7 @@ impl GitHub {
         Ok(Self {
             client: client.build().map_err(|_| "无法初始化 GitHub 客户端。")?,
             api,
+            authenticated: token.is_some(),
         })
     }
 
@@ -154,7 +179,45 @@ impl GitHub {
     }
 
     async fn get_resource(&self, repository: &str, path: &str) -> Result<Response, String> {
-        let url = format!("{}/repos/{repository}/{path}", self.api);
+        validate_repository(repository)?;
+        // 授权令牌也可能有私有仓库权限。读取 PR 及证据前先确认仓库公开。
+        if self.authenticated {
+            let meta: Value = self
+                .read(&format!("repos/{repository}"))
+                .await?
+                .json()
+                .await
+                .map_err(|_| "无法验证仓库可见性。")?;
+            if meta["visibility"] != "public" || meta["private"] != false {
+                return Err("仅允许读取公开仓库。".into());
+            }
+        }
+        self.read(&format!("repos/{repository}/{path}")).await
+    }
+
+    // 检测只读取固定公开样例。返回是否存在明确的写范围缺失，不推断某仓库可写。
+    pub async fn check_read(&self) -> Result<bool, String> {
+        let response = self
+            .read("repos/octocat/Hello-World/pulls?per_page=1")
+            .await?;
+        let missing = response
+            .headers()
+            .get("x-oauth-scopes")
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|scopes| {
+                !scopes
+                    .split(',')
+                    .any(|s| matches!(s.trim(), "repo" | "public_repo"))
+            });
+        response
+            .json::<Vec<Value>>()
+            .await
+            .map_err(|_| "GitHub 返回的 PR 列表无效。")?;
+        Ok(missing)
+    }
+
+    async fn read(&self, path: &str) -> Result<Response, String> {
+        let url = format!("{}/{path}", self.api);
         let response = self
             .client
             .get(url)
@@ -296,11 +359,12 @@ fn http_error(status: StatusCode, headers: &header::HeaderMap) -> String {
             None => "请稍后重试。".to_owned(),
         };
         return format!(
-            "GitHub HTTP {}：匿名 API 请求额度已用尽。{retry}",
+            "GitHub HTTP {}：API 请求额度已用尽。{retry}",
             status.as_u16()
         );
     }
     let reason = match status {
+        StatusCode::UNAUTHORIZED => "令牌无效或已过期，请在设置中替换或清除 GitHub 令牌。",
         StatusCode::NOT_FOUND => "公开仓库或 PR 不存在。",
         StatusCode::FORBIDDEN => "访问受限，请检查仓库是否公开或稍后重试。",
         StatusCode::TOO_MANY_REQUESTS => "请求触发 GitHub API 速率限制，请稍后重试。",
@@ -349,6 +413,87 @@ mod tests {
             }
         });
         GitHub::with_origin(api).unwrap()
+    }
+
+    #[tokio::test]
+    async fn manual_check_only_reads_public_pulls() {
+        let path = "/repos/octocat/Hello-World/pulls?per_page=1";
+        assert!(
+            !mock_api(path, 200, false, json!([]))
+                .check_read()
+                .await
+                .unwrap()
+        );
+        let msg = mock_api(path, 401, false, json!({"error":"secret-value"}))
+            .check_read()
+            .await
+            .unwrap_err();
+        assert!(msg.contains("401") && !msg.contains("secret-value"));
+    }
+
+    fn token_api(paths: Vec<(&'static str, Value)>, scopes: &'static str) -> GitHub {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let api = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for (path, body) in paths {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut lines = BufReader::new(&socket).lines().map(Result::unwrap);
+                assert_eq!(lines.next().unwrap(), format!("GET {path} HTTP/1.1"));
+                assert!(
+                    lines
+                        .by_ref()
+                        .take_while(|line| !line.is_empty())
+                        .any(|h| h.eq_ignore_ascii_case("authorization: bearer test-token"))
+                );
+                write!(
+                    socket,
+                    "HTTP/1.1 200 OK\r\n{scopes}Connection: close\r\n\r\n{body}"
+                )
+                .unwrap();
+            }
+        });
+        GitHub::build(api, Some("test-token")).unwrap()
+    }
+
+    #[tokio::test]
+    async fn confirmed_missing_scope_is_distinct_from_unverified_access() {
+        for (header, missing) in [
+            ("", false),
+            ("X-OAuth-Scopes: read:user\r\n", true),
+            ("X-OAuth-Scopes: repo\r\n", false),
+        ] {
+            let api = token_api(
+                vec![("/repos/octocat/Hello-World/pulls?per_page=1", json!([]))],
+                header,
+            );
+            assert_eq!(api.check_read().await.unwrap(), missing);
+        }
+    }
+
+    #[tokio::test]
+    async fn token_reads_only_verified_public_repositories() {
+        let meta = "/repos/org/project";
+        let api = token_api(
+            vec![(meta, json!({"private":true,"visibility":"private"}))],
+            "",
+        );
+        let result = api.get_pull_request("org/project", 42).await;
+        assert!(result.err().unwrap().contains("仅允许读取公开仓库"));
+        let api = token_api(
+            vec![
+                (meta, json!({"private":false,"visibility":"public"})),
+                (
+                    "/repos/org/project/pulls/42",
+                    json!({"number":42,"state":"open","title":"ok","merged_at":null}),
+                ),
+            ],
+            "",
+        );
+        assert!(api.get_pull_request("org/project", 42).await.is_ok());
+        assert_eq!(
+            GitHub::with_token("test-token").unwrap().api,
+            "https://api.github.com"
+        );
     }
 
     #[tokio::test]

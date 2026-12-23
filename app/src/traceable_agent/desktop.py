@@ -8,6 +8,7 @@ from threading import Thread
 from time import monotonic, time
 
 from .history import DEFAULT_DATABASE, History
+from .model_config import ModelConfigError, resolve_model_config
 
 
 def _send(**message):
@@ -15,7 +16,7 @@ def _send(**message):
     print(json.dumps(message, ensure_ascii=False), flush=True)
 
 
-async def _query(history, request, started, stream):
+async def _query(history, request, started, stream, config):
     from .agent import run_query
 
     loop = asyncio.get_running_loop()
@@ -54,6 +55,8 @@ async def _query(history, request, started, stream):
             request["question"],
             started=started,
             progress=progress,
+            config=config,
+            github_token=request.get("github_token"),
         )
     except asyncio.CancelledError:
         return history.get(task_id)
@@ -86,11 +89,16 @@ def _dispatch(history, request, started, stream):
             if type(submitted) is not int or submitted < 0:
                 raise ValueError
             started = min(started, monotonic() - (time() - submitted / 1000))
-        task = asyncio.run(_query(history, request, started, stream))
+        config = resolve_model_config(request) if "model_config" in request else None
+        task = asyncio.run(_query(history, request, started, stream, config))
         if request.get("thread_id") and task:
             # 对话保留用户手写的问题，带编号的查询和证据通过任务 ID 找回。
             history.append_turn(
-                request["thread_id"], request["prompt"], task["detail"], task["id"]
+                request["thread_id"],
+                request["prompt"],
+                task["detail"],
+                task["id"],
+                secret=config.api_key if config else None,
             )
         return task
     raise ValueError
@@ -104,8 +112,15 @@ def main(database=DEFAULT_DATABASE):
         line = stream.readline()
         started = monotonic()
         request = json.loads(line)
-        with History(database) as history:
-            data = _dispatch(history, request, started, stream)
+        if isinstance(request, dict) and request.get("action") == "check_model":
+            from .probe import check_model
+
+            data = asyncio.run(check_model(resolve_model_config(request)))
+        else:
+            with History(database) as history:
+                data = _dispatch(history, request, started, stream)
+    except ModelConfigError as error:
+        _send(type="error", message=str(error))
     except (TypeError, ValueError, KeyError, OverflowError):
         _send(type="error", message="请求无效，请检查仓库名（owner/repo）和任务参数。")
     except Exception:  # noqa: BLE001 - 避免将未知异常中的敏感信息写入管道。

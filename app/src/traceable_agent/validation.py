@@ -88,6 +88,10 @@ def extract_pr(question: str, repository: str) -> int:
     return numbers.pop()
 
 
+def valid_call_id(value: object) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
 def validate_call(name: str, arguments: str, pr_number: int, repository: str) -> dict:
     if not isinstance(name, str) or name not in TOOL_RESULTS:
         raise ValueError("模型请求了未注册的工具。")

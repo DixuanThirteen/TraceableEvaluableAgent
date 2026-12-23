@@ -8,6 +8,7 @@ import {
 import { duration, eventLabel, evidenceFor, fileLabel, formatTime, statusLabel, type Task } from '../query'
 import OverviewPanel from './OverviewPanel.vue'
 import AnswerText from './AnswerText.vue'
+import ExecutionDetails from './ExecutionDetails.vue'
 
 const props = defineProps<{ task: Task; compact?: boolean; replay?: boolean }>()
 // 标签页只使用已核验的证据。没有可展示的结果时，默认打开执行记录供排查。
@@ -108,7 +109,7 @@ async function openSource(commentId?: number) {
       <span v-else>PR 描述不完整，请打开 GitHub 查看全文。</span>
     </p>
     <OverviewPanel v-if="tab === 'overview' && evidence.overview" :pr="evidence.overview.data" />
-    <div v-else-if="tab === 'files' && evidence.files" class="surface file-table">
+    <div v-else-if="tab === 'files' && evidence.files" class="surface file-table" tabindex="0" role="region" aria-label="变更文件表格">
       <div class="file-row table-head"><span>文件路径</span><span>变更类型</span></div>
       <div v-for="file in files" :key="file.filename" class="file-row">
         <div class="path">
@@ -146,6 +147,7 @@ async function openSource(commentId?: number) {
       <p v-if="!evidence.comments.data.length" class="notice">主讨论区暂无评论</p>
     </section>
     <div v-else class="events">
+      <ExecutionDetails v-if="task.execution" :execution="task.execution" />
       <p class="task-id">任务 ID <code>{{ task.id }}</code></p>
       <div class="surface">
         <details v-for="(event, index) in task.events" :key="index">
@@ -155,7 +157,7 @@ async function openSource(commentId?: number) {
             <span v-if="event.kind === 'tool_request'" class="event-tag">{{ event.payload.name }}</span>
             <span class="trailing">{{ duration(event.elapsed_ms) }}</span>
           </summary>
-          <pre>{{ JSON.stringify(event.payload, null, 2) }}</pre>
+          <pre tabindex="0">{{ JSON.stringify(event.payload, null, 2) }}</pre>
         </details>
         <p v-if="!task.events.length" class="notice">未记录执行步骤</p>
       </div>
@@ -165,25 +167,29 @@ async function openSource(commentId?: number) {
 
 <style scoped>
 /* 同一组件也用于历史弹窗，按结果区的实际宽度调整布局。 */
-.result { container-type: inline-size; }
-.replay { color: #b7caeb; background: #263248; padding: 2px 7px; border-radius: 5px; }
+.result { container-type: inline-size; min-width: 0; overflow-wrap: anywhere; }
+.file-table { overflow: auto; }
+.file-table .file-row { min-width: 22rem; grid-template-columns: minmax(0, 1fr) 6rem; padding-block: var(--row-space); }
+.events summary { flex-wrap: wrap; padding-block: var(--row-space); }
+.events summary:focus-visible, .events pre:focus-visible { outline-offset: -3px; }
+.replay { color: var(--accent); background: var(--tint); padding: 2px 7px; border-radius: 5px; }
 .tabs { flex-wrap: wrap; height: auto; gap: 0 18px; }
 .tabs button { height: 46px; gap: 6px; }
-.tabs button:hover { color: #e8edfa; }
-.tabs svg[aria-label] { color: #f3bd76; }
+.tabs button:hover { color: var(--text); }
+.tabs svg[aria-label] { color: var(--warning); }
 .filter { margin-block: 8px; }
 .partial { margin: 0 0 14px; }
-.comment { padding: 16px 18px; overflow-wrap: anywhere; }
+.comment { padding: var(--space) 18px; overflow-wrap: anywhere; }
 .comment + .comment { border-top: 1px solid var(--border); }
 .comment header, .comment a { display: flex; gap: 5px 10px; align-items: center; flex-wrap: wrap; }
-.comment header { color: var(--muted); font-size: 12px; }
-.comment bdi { font-size: 14px; font-weight: 600; color: #e2e8f2; }
+.comment header { color: var(--muted); font-size: var(--font-caption); }
+.comment bdi { font-size: var(--font-body); font-weight: 600; color: var(--text); }
 .comment a { gap: 5px; color: var(--accent); text-decoration: none; }
 .comment a:hover { text-decoration: underline; }
 .comment p { margin-top: 9px; line-height: 1.7; white-space: pre-wrap; }
 .long-comment summary { padding: 8px 0 0; align-items: baseline; }
 .long-comment summary svg { align-self: flex-start; margin-top: 3px; }
-.long-comment summary .trailing { flex: none; font-size: 12px; color: var(--accent); }
+.long-comment summary .trailing { flex: none; font-size: var(--font-caption); color: var(--accent); }
 .long-comment[open] summary span { display: none; }
 .long-comment[open] summary::after { content: '收起正文'; color: var(--accent); }
 .compact .tabs { margin: 12px 0; }
@@ -191,7 +197,7 @@ async function openSource(commentId?: number) {
 .compact .table-head { position: sticky; top: 0; }
 @container (max-width: 580px) {
   .tabs { gap: 0 12px; }
-  .tabs button { font-size: 13px; }
+  .tabs button { font-size: var(--font-small); }
   .tabs button > svg:first-child { display: none; }
   .filter { width: min(100%, 148px); }
   .event-tag { display: none; }
@@ -199,7 +205,7 @@ async function openSource(commentId?: number) {
 @container (max-width: 410px) {
   .summary { flex-wrap: wrap; gap: 4px; padding: 12px; }
   .filter { width: 100%; }
-  .file-row { grid-template-columns: minmax(0, 1fr) 62px; gap: 9px; padding: 12px; }
+  .file-row { gap: 9px; padding-inline: 12px; }
   .comment { padding: 12px; }
 }
 </style>
