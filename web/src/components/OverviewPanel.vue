@@ -58,35 +58,35 @@ const states = {
     </div>
     <div class="description">
       <h4>PR 描述</h4>
-      <p dir="auto">{{ pr.body || '作者未填写描述。' }}</p>
+      <p dir="auto" tabindex="0">{{ pr.body || '作者未填写描述。' }}</p>
     </div>
   </section>
 </template>
 
 <style scoped>
-.overview { overflow-wrap: anywhere; padding: 18px; }
+.overview { overflow-wrap: anywhere; padding: var(--space) 18px; }
 header, .byline, .merge, .stats, .stats span, .branches span {
   display: flex; align-items: center; flex-wrap: wrap; gap: 6px;
 }
 header { gap: 9px; }
-h3 { margin: 0; flex: 1 1 200px; font-size: 16px; font-weight: 600; }
-.merged { color: #c399ff; }
+h3 { margin: 0; flex: 1 1 200px; font-size: var(--font-heading); font-weight: 600; }
+.merged { color: var(--purple); }
 .open, .added { color: var(--green); }
 .closed, .removed { color: var(--danger); }
-.byline, .merge { color: var(--muted); font-size: 12px; gap: 4px 14px; margin-top: 10px; }
-.byline bdi { color: #d7dce7; }
+.byline, .merge { color: var(--muted); font-size: var(--font-caption); gap: 4px 14px; margin-top: 10px; }
+.byline bdi { color: var(--secondary-text); }
 .branches {
   display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
-  align-items: center; gap: 13px; margin-top: 16px; color: #a7b6cd; font-size: 12px;
+  align-items: center; gap: 13px; margin-top: 16px; color: var(--muted); font-size: var(--font-caption);
 }
-.branches div { display: grid; gap: 3px; padding: 12px 14px; border-radius: 8px; background: #202837; align-self: stretch; }
-.branches code { color: #b1ceff; font-size: 15px; font-weight: 600; }
-.merge svg { color: #c399ff; margin-right: -8px; }
-.stats { margin: 16px 0; gap: 7px 18px; font-size: 13px; color: #d4dbe8; font-variant-numeric: tabular-nums; }
+.branches div { display: grid; gap: 3px; padding: 12px 14px; border-radius: 8px; background: var(--tint); align-self: stretch; }
+.branches code { color: var(--accent); font-size: var(--font-label); font-weight: 600; }
+.merge svg { color: var(--purple); margin-right: -8px; }
+.stats { margin: 16px 0; gap: 7px 18px; font-size: var(--font-small); color: var(--secondary-text); font-variant-numeric: tabular-nums; }
 .stats svg { color: var(--muted); }
 .stats .lines { gap: 9px; }
 .description { border-top: 1px solid var(--border); padding-top: 14px; }
-h4 { margin: 0 0 7px; font-size: 13px; color: var(--muted); font-weight: 500; }
+h4 { margin: 0 0 7px; font-size: var(--font-small); color: var(--muted); font-weight: 500; }
 .description p { max-height: 19em; overflow: auto; white-space: pre-wrap; line-height: 1.7; }
 @container (max-width: 460px) {
   .overview { padding: 13px; }

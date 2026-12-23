@@ -1,11 +1,30 @@
+import type { Generation, Thinking } from './thinking'
+
+export interface Execution extends Generation {
+  model: string
+  thinking: Thinking
+  evidenceTaskIds?: string[]
+  calls: {
+    model: string
+    promptTokens: number | null
+    completionTokens: number | null
+    totalTokens: number | null
+  }[]
+}
+
 export interface TaskSummary {
   id: string
+  needs_receipt?: boolean
+  parent_id?: string
   repository: string
   question: string
   started_at: string
   status: 'running' | 'succeeded' | 'failed' | 'timeout' | 'cancelled' | 'interrupted'
   elapsed_ms: number | null
   detail: string
+  execution?: Execution
+  last_event?: 'awaiting_confirmation' | 'needs_number' | 'declined'
+  has_result?: boolean
 }
 
 export interface QueryEvent {
@@ -18,10 +37,18 @@ export interface Task extends TaskSummary {
   events: QueryEvent[]
 }
 
-// 实时通道只推送任务和步骤标识，完整证据随任务记录返回。
+// 实时通道只传递步骤、预算和一次性控制标识，完整证据随任务记录返回。
 export interface Progress {
   task_id: string
   kind: string
+  budget?: {
+    step: number
+    remaining: number
+    limit: number
+    milliseconds: number
+    tool: string | null
+    ticket: number | null
+  }
 }
 
 export interface ChangedFile {
@@ -80,10 +107,26 @@ export const statusLabel: Record<TaskSummary['status'], string> = {
   timeout: '已超时', cancelled: '已取消', interrupted: '已中断',
 }
 
+// 列表只接收状态提示，详情优先使用实际步骤和核验结果。
+export function taskState(task: TaskSummary & { events?: QueryEvent[] }, verified?: boolean, invalid = false) {
+  const last = task.events?.at(-1)?.kind ?? task.last_event
+  let label = statusLabel[task.status]
+  if (task.status === 'running' && last === 'awaiting_confirmation') label = '等待确认'
+  if (task.status === 'running' && last === 'needs_number') label = '等待补充编号'
+  if (task.status === 'cancelled' && last === 'declined') label = '已拒绝'
+  if (task.needs_receipt) label += ' · 待核对回执'
+  const result = verified ?? task.has_result ?? task.events?.some(e => e.kind === 'tool_result' || e.kind === 'evidence')
+  const partial = !!result && task.status !== 'running' && (task.status !== 'succeeded' || invalid)
+  return { label, partial }
+}
+
 export const eventLabel: Record<string, string> = {
   started: '创建任务', validated: '核对 PR 编号', mcp_ready: '连接 MCP 服务',
   model_request: '发送模型请求', model_reply: '接收模型回复',
   tool_request: '调用查询工具', tool_result: '收到查询结果', error: '执行错误',
+  needs_number: '等待补充 PR 编号', awaiting_confirmation: '等待确认',
+  confirmed: '已确认操作', declined: '已拒绝操作',
+  evidence: '记录证据', expired: '证据已过期', truncated: '内容已截断',
 }
 
 export const fileLabel: Record<string, string> = {
@@ -187,7 +230,7 @@ export function evidenceFor(task: Task): QueryEvidence {
       continue
     }
     const source = {
-      repository: payload.repository, pr_number: pr, source_url: payload.source_url,
+      repository: payload.repository, pr_number: pr, source_url: `https://github.com/${payload.repository}/pull/${pr}`,
       incomplete: payload.incomplete,
     }
     if (kinds[0] === 'overview' && validOverview(payload.overview, source.repository)) {
@@ -195,7 +238,9 @@ export function evidenceFor(task: Task): QueryEvidence {
     } else if (kinds[0] === 'files' && validFiles(payload.files)) {
       result.files = { ...source, data: payload.files }
     } else if (kinds[0] === 'comments' && validComments(payload.comments, source.source_url)) {
-      result.comments = { ...source, data: payload.comments }
+      result.comments = { ...source, data: payload.comments.map(comment => ({
+        ...comment, source_url: source.source_url + '#issuecomment-' + comment.id,
+      })) }
     } else {
       result.invalid = true
     }

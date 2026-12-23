@@ -1,5 +1,33 @@
 # 开发脚本
 
-Windows 下双击 `start-desktop.cmd` 启动 Tauri 开发版，或在项目根目录运行 `.\scripts\start-desktop.cmd`。脚本会自行定位桌面工程，读取本地模型配置并启动前端和桌面进程。
+Windows 下双击 `start-desktop.cmd` 启动 Tauri 开发版，或在项目根目录运行 `.\scripts\start-desktop.cmd`。脚本会定位桌面工程并启动前端和桌面进程。模型可在侧栏设置。开发版由 Rust 桌面壳读取已有模型配置或完整环境，不再由 Node 加载仓库根目录的 `.env`。
+
+[verify_a2.py](verify_a2.py) 使用临时数据库核验普通问答和公开 PR 查询。仅显式传入 `--live` 才会发出真实请求，可能产生费用。命令及核验结果见[思考方式与生成参数验收](../docs/development/思考方式与生成参数验收.md)。
 
 依赖安装与配置见[启动桌面开发版](../README.md#启动桌面开发版)。开发服务器仅监听本机地址。启动失败时窗口会保留错误输出。
+
+## 构建 Windows x64 安装包
+
+在 Windows x64 上准备 Python 3.14、uv、Rust stable MSVC、C++ Build Tools、Windows SDK、Node.js 24 和 npm。首次构建要联网下载依赖和 Tauri 的 NSIS 工具。构建无需任何模型凭据。
+
+```powershell
+npm.cmd --prefix web ci
+.\scripts\build-windows.cmd
+```
+
+安装程序生成在 `target/release/bundle/nsis/`。运行方法见 [Windows 安装原型](../README.md#windows-安装原型)。请分发该目录里的安装程序，桌面主程序单独复制会缺少运行资源。
+
+脚本在 `target/packaging/venv` 创建独立环境，按 `app/uv.lock` 的运行依赖和 `packaging` 组构建 Agent。PyInstaller 以目录模式保留管道通信，入口为 [desktop_entry.py](desktop_entry.py)。再编译发行版 MCP，通过 [Tauri 安装配置](../crates/desktop/tauri.installer.conf.json) 仅映射这两项资源。前端由 Tauri 构建并嵌入主程序。开发目录、模型配置和本地历史无需复制。
+
+## 复测安装后的程序
+
+测试从源码仓库运行，需要[开发环境](../README.md#在-windows-上运行开发版)和已构建的前端。将下方第一行替换为实际安装目录。两项测试使用临时数据库和本机模拟模型，不会发送在线请求。结束后可关闭该 PowerShell 窗口。
+
+```powershell
+$env:TRACEABLE_TEST_RESOURCE_DIR = Join-Path $env:LOCALAPPDATA 'TraceableEvaluableAgent'
+cargo test --locked -p traceable-desktop --features custom-protocol installed_agent -- --ignored
+uv run --locked --project app pytest -q app/tests/test_cli.py -k installed_chat
+```
+
+- Rust 测试从指定目录启动 Agent 和 MCP，读取三项工具，在收到模型请求进度后分别发出取消与断开信号，另起进程复查终态和事件。
+- Python 测试通过安装版普通聊天入口发出中文问题，再用查询入口读回对话。检查只有一次本机模型请求，测试密钥未写入历史。

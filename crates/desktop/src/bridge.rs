@@ -1,6 +1,7 @@
 // 每次请求单独启动 Python。PR 查询使用双向管道，普通对话只交换一次 JSON。
+use crate::models::Snapshot;
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     process::Stdio,
     sync::Mutex,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -15,13 +16,22 @@ use tokio::{
     time::timeout,
 };
 
-const START_ERROR: &str = "无法启动 Python，请先在 app 目录运行 uv sync --locked。";
+const START_ERROR: &str = if tauri::is_dev() {
+    "无法启动 Python，请先在 app 目录运行 uv sync --locked。"
+} else {
+    "无法启动本地 Agent，请检查安装文件是否完整。"
+};
 const IO_ERROR: &str = "与 Python 服务的通信中断，请刷新历史记录。";
 const FORMAT_ERROR: &str = "Python 服务返回的数据格式有误。";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Signal {
     Running,
+    Decide {
+        ticket: u64,
+        approve: bool,
+        number: i32,
+    },
     Cancel,
     Close,
 }
@@ -43,6 +53,11 @@ impl Queries {
 
     pub fn signal(&self, signal: Signal) -> Result<(), String> {
         if let Some(sender) = self.0.lock().map_err(|_| IO_ERROR)?.as_ref() {
+            if matches!(signal, Signal::Decide { .. })
+                && matches!(*sender.borrow(), Signal::Cancel | Signal::Close)
+            {
+                return Err("任务已停止。".into());
+            }
             let _ = sender.send(signal);
         }
         Ok(())
@@ -53,6 +68,18 @@ impl Queries {
 pub struct Progress {
     task_id: String,
     kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    budget: Option<Budget>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Budget {
+    step: u32,
+    remaining: u32,
+    limit: u32,
+    milliseconds: u64,
+    tool: Option<String>,
+    ticket: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -63,24 +90,184 @@ enum Message {
     Error { message: String },
 }
 
-fn python() -> Command {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../app/.venv");
+pub enum Agent {
+    Development { data: PathBuf },
+    Installed { resources: PathBuf, data: PathBuf },
+}
+
+enum Entry {
+    Desktop,
+    Chat,
+}
+
+pub(crate) fn workspace() -> &'static Path {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .expect("桌面工程应位于仓库的 crates/desktop 目录")
+}
+
+fn python_path() -> PathBuf {
+    let root = workspace().join("app/.venv");
     let path = if cfg!(windows) {
         "Scripts/python.exe"
     } else {
         "bin/python"
     };
-    let mut command = Command::new(root.join(path));
+    root.join(path)
+}
+
+fn python() -> Command {
+    let mut command = runtime_command(python_path());
+    command.args(["-I", "-X", "utf8"]);
+    command
+}
+
+fn piped(mut command: Command) -> Command {
     #[cfg(windows)]
     command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
     // 只向界面转发协议里的错误消息，避免把 Python 异常堆栈和请求上下文暴露给用户。
     command
-        .args(["-I", "-X", "utf8"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true);
     command
+}
+
+fn runtime_command(executable: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut command = Command::new(executable);
+    // 只继承启动运行时所需的系统变量。任何入口均不向子进程环境传递服务凭据。
+    command.env_clear();
+    for name in [
+        "SystemRoot",
+        "SystemDrive",
+        "WINDIR",
+        "COMSPEC",
+        "PATH",
+        "PATHEXT",
+        "TEMP",
+        "TMP",
+        "TMPDIR",
+        "USERPROFILE",
+        "HOME",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "ProgramData",
+        "ProgramFiles",
+        "LANG",
+        "LC_ALL",
+        "NO_PROXY",
+    ] {
+        if let Some(value) = std::env::var_os(name) {
+            command.env(name, value);
+        }
+    }
+    command
+}
+
+impl Agent {
+    pub fn data_dir(&self) -> &Path {
+        match self {
+            Self::Development { data } | Self::Installed { data, .. } => data,
+        }
+    }
+
+    // 关于页只检查程序文件是否存在，不启动 Agent 或读取环境变量中的凭据。
+    pub(crate) fn runtime_files(&self) -> (PathBuf, PathBuf) {
+        match self {
+            Self::Development { .. } => (
+                python_path(),
+                workspace().join(format!(
+                    "target/debug/traceable-mcp-server{}",
+                    std::env::consts::EXE_SUFFIX
+                )),
+            ),
+            Self::Installed { resources, .. } => (
+                resources.join("runtime/agent/traceable-agent.exe"),
+                resources.join("runtime/traceable-mcp-server.exe"),
+            ),
+        }
+    }
+
+    fn command(&self, entry: Entry) -> Command {
+        let mut command = match self {
+            Self::Development { .. } => {
+                let mut command = python();
+                let module = match entry {
+                    Entry::Desktop => "traceable_agent.desktop",
+                    Entry::Chat => "traceable_agent.llm_chat",
+                };
+                command.args(["-m", module]);
+                command
+            }
+            Self::Installed { resources, .. } => {
+                // 安装资源只读，SQLite 和本机记录保存在当前用户的应用数据目录。
+                let (executable, mcp) = self.runtime_files();
+                let mut command = runtime_command(executable);
+                command
+                    .current_dir(resources.join("runtime"))
+                    .env("TRACEABLE_MCP_SERVER", mcp);
+                if matches!(entry, Entry::Chat) {
+                    command.arg("chat");
+                }
+                command
+            }
+        };
+        command.env("TRACEABLE_AGENT_DATA_DIR", self.data_dir());
+        piped(command)
+    }
+
+    pub async fn read(&self, request: Value) -> Result<Value, String> {
+        let seconds = if request["action"] == "local_data" {
+            120
+        } else {
+            15
+        };
+        exchange(
+            &mut self.command(Entry::Desktop),
+            request,
+            None,
+            Duration::from_secs(seconds),
+            |_| Ok(()),
+        )
+        .await
+    }
+
+    pub async fn check_model(&self, config: Snapshot) -> Result<Value, String> {
+        let limit = Duration::from_secs(2 * config.timeout_seconds() + 15);
+        let request = json!({"action":"check_model","model_config":config.into_agent_request()});
+        exchange(
+            &mut self.command(Entry::Desktop),
+            request,
+            None,
+            limit,
+            |_| Ok(()),
+        )
+        .await
+    }
+
+    pub async fn query(
+        &self,
+        mut request: Value,
+        config: Snapshot,
+        queries: &Queries,
+        started: Instant,
+        progress: impl Fn(Progress) -> Result<(), &'static str>,
+    ) -> Result<Value, String> {
+        config.check_tools()?;
+        // PR 总预算与 Python 一致。另留 5 秒给 SQLite 落盘和 MCP 退出。
+        let limit = Duration::from_secs(60.max(config.timeout_seconds() + 15) + 5);
+        request["model_config"] = config.into_agent_request();
+        exchange(
+            &mut self.command(Entry::Desktop),
+            request,
+            Some((queries, started)),
+            limit,
+            progress,
+        )
+        .await
+    }
 }
 
 async fn receive(
@@ -107,8 +294,23 @@ async fn control(mut stdin: impl AsyncWrite + Unpin, signals: &mut watch::Receiv
     // 主动取消时写入控制消息，保持管道打开，等待 Python 保存并返回终态。
     // 关闭窗口时直接释放写端，Python 通过 EOF 识别连接中断。
     while signals.changed().await.is_ok() {
-        if *signals.borrow() == Signal::Close
-            || stdin.write_all(b"{\"action\":\"cancel\"}\n").await.is_err()
+        let signal = *signals.borrow_and_update();
+        let message = match signal {
+            Signal::Running => continue,
+            Signal::Close => break,
+            Signal::Cancel => json!({"action":"cancel"}),
+            Signal::Decide {
+                ticket,
+                approve,
+                number,
+            } => {
+                json!({"action":"decide", "ticket":ticket, "approve":approve, "number":number})
+            }
+        };
+        if stdin
+            .write_all(format!("{message}\n").as_bytes())
+            .await
+            .is_err()
             || stdin.flush().await.is_err()
         {
             break;
@@ -116,24 +318,11 @@ async fn control(mut stdin: impl AsyncWrite + Unpin, signals: &mut watch::Receiv
     }
 }
 
-pub async fn request(
-    request: Value,
-    query: Option<(&Queries, Instant)>,
-    progress: impl Fn(Progress) -> Result<(), &'static str>,
-) -> Result<Value, String> {
-    exchange(
-        python().args(["-m", "traceable_agent.desktop"]),
-        request,
-        query,
-        progress,
-    )
-    .await
-}
-
 async fn exchange(
     command: &mut Command,
     mut request: Value,
     query: Option<(&Queries, Instant)>,
+    limit: Duration,
     progress: impl Fn(Progress) -> Result<(), &'static str>,
 ) -> Result<Value, String> {
     // 历史、会话和工具清单请求可与查询并行，只有 PR 查询需要注册取消通道。
@@ -153,9 +342,7 @@ async fn exchange(
         }
     }
 
-    // Python 负责在 60 秒时记录超时。桌面端额外留 5 秒给 SQLite 落盘和 MCP 退出。
-    let limit = if query.is_some() { 65 } else { 15 };
-    timeout(Duration::from_secs(limit), async {
+    timeout(limit, async {
         stdin
             .write_all(format!("{request}\n").as_bytes())
             .await
@@ -183,29 +370,61 @@ async fn exchange(
     .map_err(|_| "Python 服务未及时退出，请刷新历史记录。".to_string())?
 }
 
-pub async fn chat(prompt: String, thread_id: String) -> Result<Value, String> {
-    let mut child = python()
-        .args(["-m", "traceable_agent.llm_chat"])
-        .spawn()
-        .map_err(|_| START_ERROR)?;
-    #[cfg(windows)]
-    let _job = crate::windows::supervise(&child)?;
-    let request = json!({"prompt": prompt, "thread_id": thread_id}).to_string();
-    timeout(Duration::from_secs(60), async {
-        let mut stdin = child.stdin.take().ok_or(IO_ERROR)?;
-        stdin
-            .write_all(request.as_bytes())
-            .await
-            .map_err(|_| IO_ERROR)?;
-        drop(stdin);
-        let output = child.wait_with_output().await.map_err(|_| IO_ERROR)?;
-        if !output.status.success() {
-            return Err("模型请求失败，请检查模型配置和网络连接。".into());
-        }
-        serde_json::from_slice(&output.stdout).map_err(|_| FORMAT_ERROR.into())
-    })
-    .await
-    .map_err(|_| "模型请求超时。".to_string())?
+fn chat_error(stdout: &[u8]) -> String {
+    // 只接受 Python 从安全异常转换出的单字段消息，不将原始输出或堆栈发给 WebView。
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct ChatError {
+        error: String,
+    }
+    match serde_json::from_slice::<ChatError>(stdout) {
+        Ok(reply) if !reply.error.trim().is_empty() => reply.error,
+        _ => "模型请求失败，请检查模型配置和网络连接。".into(),
+    }
+}
+
+impl Agent {
+    pub async fn chat(
+        &self,
+        prompt: String,
+        thread_id: String,
+        config: Snapshot,
+    ) -> Result<Value, String> {
+        self.chat_with_target(prompt, thread_id, config, None).await
+    }
+
+    pub async fn chat_with_target(
+        &self,
+        prompt: String,
+        thread_id: String,
+        config: Snapshot,
+        target: Option<Value>,
+    ) -> Result<Value, String> {
+        let mut child = self.command(Entry::Chat).spawn().map_err(|_| START_ERROR)?;
+        #[cfg(windows)]
+        let _job = crate::windows::supervise(&child)?;
+        let limit = Duration::from_secs(config.timeout_seconds() + 15);
+        let request = json!({
+            "prompt": prompt, "thread_id": thread_id, "target":target,
+            "model_config": config.into_agent_request(),
+        })
+        .to_string();
+        timeout(limit, async {
+            let mut stdin = child.stdin.take().ok_or(IO_ERROR)?;
+            stdin
+                .write_all(request.as_bytes())
+                .await
+                .map_err(|_| IO_ERROR)?;
+            drop(stdin);
+            let output = child.wait_with_output().await.map_err(|_| IO_ERROR)?;
+            if !output.status.success() {
+                return Err(chat_error(&output.stdout));
+            }
+            serde_json::from_slice(&output.stdout).map_err(|_| FORMAT_ERROR.into())
+        })
+        .await
+        .map_err(|_| "模型请求超时。".to_string())?
+    }
 }
 
 #[cfg(test)]
@@ -216,13 +435,97 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires uv sync --locked in app"]
+    async fn agent_environment_excludes_service_credentials() {
+        let script = r#"
+import os, sys
+names = ('LLM_', 'OPENAI_', 'GITHUB_', 'GH_', 'NOTIFICATION_', 'VECTOR_')
+assert not any(name.startswith(names) for name in os.environ)
+assert 'synthetic-check' not in str(sys.argv) + str(os.environ)
+"#;
+        let output = piped(python()).args(["-c", script]).output().await.unwrap();
+        assert!(output.status.success());
+    }
+
+    #[test]
+    fn switches_both_entry_points_to_the_bundled_agent() {
+        let resources = PathBuf::from("应用安装目录");
+        let agent = Agent::Installed {
+            resources: resources.clone(),
+            data: "用户数据".into(),
+        };
+        for (entry, args) in [(Entry::Desktop, vec![]), (Entry::Chat, vec!["chat"])] {
+            let command = agent.command(entry);
+            let command = command.as_std();
+            assert_eq!(
+                command.get_program(),
+                resources.join("runtime/agent/traceable-agent.exe")
+            );
+            assert_eq!(command.get_args().collect::<Vec<_>>(), args);
+        }
+    }
+
+    #[cfg(all(windows, feature = "custom-protocol"))]
+    #[tokio::test]
+    #[ignore = "requires TRACEABLE_TEST_RESOURCE_DIR pointing to a built Windows app"]
+    async fn installed_agent() {
+        let resources = PathBuf::from(std::env::var_os("TRACEABLE_TEST_RESOURCE_DIR").unwrap());
+        assert!(resources.is_absolute());
+        let data = std::env::temp_dir().join(format!("traceable 安装测试-{}", std::process::id()));
+        std::fs::create_dir(&data).unwrap();
+        let agent = Agent::Installed {
+            resources,
+            data: data.clone(),
+        };
+        let tools = agent.read(json!({"action":"pr_tools"})).await.unwrap();
+        assert_eq!(tools.as_array().unwrap().len(), 3);
+
+        // 本机端口保持监听但不回复，确保取消与中断发生在 MCP 就绪之后，且不会访问外网。
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let queries = Queries::default();
+        for (signal, expected) in [
+            (Signal::Cancel, "cancelled"),
+            (Signal::Close, "interrupted"),
+        ] {
+            let task = agent
+                .query(
+                    json!({"action":"query","repository":"foo/bar","question":"PR #1 改动？"}),
+                    Snapshot::from_parts(
+                        &format!("http://{}/v1", listener.local_addr().unwrap()),
+                        "test",
+                        "fake-test-key",
+                    )
+                    .unwrap(),
+                    &queries,
+                    Instant::now(),
+                    |progress| {
+                        if progress.kind == "model_request" {
+                            queries.signal(signal).unwrap();
+                        }
+                        Ok(())
+                    },
+                )
+                .await
+                .unwrap();
+            assert_eq!(task["status"], expected, "{task}");
+            let saved = agent
+                .read(json!({"action":"show","id":task["id"]}))
+                .await
+                .unwrap();
+            assert_eq!(saved, task);
+        }
+        std::fs::remove_file(data.join("history.sqlite3")).unwrap();
+        std::fs::remove_dir(data).unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires uv sync --locked in app"]
     async fn cancels_and_disconnects_real_python_queries() {
         // 只替换联网查询，保留真实的进程通信和内存数据库，以区分取消与断开连接。
         let script = r#"
 import asyncio
 from pathlib import Path
 from traceable_agent import desktop, agent
-async def wait(run, question):
+async def wait(run, question, github_token, review=None):
     await asyncio.Event().wait()
 agent._query = wait
 desktop.main(Path(":memory:"))
@@ -233,9 +536,10 @@ desktop.main(Path(":memory:"))
             (Signal::Close, "interrupted"),
         ] {
             let task = exchange(
-                python().args(["-c", script]),
+                piped(python()).args(["-c", script]),
                 json!({"action":"query","repository":"foo/bar","question":"PR #1 改动？"}),
                 Some((&queries, Instant::now())),
+                Duration::from_secs(65),
                 |progress| {
                     if progress.kind == "started" {
                         queries.signal(signal).unwrap();
@@ -246,6 +550,62 @@ desktop.main(Path(":memory:"))
             .await
             .unwrap();
             assert_eq!(task["status"], expected);
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires uv sync --locked in app"]
+    async fn interactive_decisions_match_saved_steps() {
+        // 替换联网部分，使用真实的双向控制管道、确认逻辑与事件记录。
+        let script = r#"
+from pathlib import Path
+from traceable_agent import desktop, agent
+async def offline(run, question, github_token, review):
+    run.record("validated", {"pr_number": 42})
+    assert await review(run, "get_pr_overview", 42, True)
+    run.record("tool_request", {"name": "get_pr_overview"})
+    run.declined = not await review(run, "list_pr_files", 42, False)
+    return "done"
+agent._query = offline
+desktop.main(Path(":memory:"))
+"#;
+        let queries = Queries::default();
+        let steps = RefCell::new(Vec::new());
+        let task = exchange(
+            piped(python()).args(["-c", script]),
+            json!({"action":"query","repository":"foo/bar","question":"PR #42",
+                "interactive":true,"confirm_tools":true}),
+            Some((&queries, Instant::now())),
+            Duration::from_secs(30),
+            |progress| {
+                let budget = progress.budget.unwrap();
+                let mut steps = steps.borrow_mut();
+                assert_eq!(budget.step as usize, steps.len());
+                if let Some(ticket) = budget.ticket {
+                    let approve = progress.kind == "needs_number";
+                    assert_eq!(budget.remaining, if approve { 2 } else { 1 });
+                    queries
+                        .signal(Signal::Decide {
+                            ticket,
+                            approve,
+                            number: 42,
+                        })
+                        .unwrap();
+                }
+                steps.push(progress.kind);
+                Ok(())
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(task["status"], "cancelled");
+        let events = task["events"].as_array().unwrap();
+        let steps = steps.into_inner();
+        assert_eq!(steps[0], "started");
+        assert_eq!(steps.len(), events.len() + 1);
+        assert_eq!(steps.last().unwrap(), "declined");
+        for (event, kind) in events.iter().zip(&steps[1..]) {
+            assert_eq!(event["kind"], kind.as_str());
         }
     }
 
@@ -279,6 +639,16 @@ desktop.main(Path(":memory:"))
 
     #[tokio::test]
     async fn reports_safe_errors_and_hides_malformed_output() {
+        assert_eq!(
+            chat_error(r#"{"error":"当前模型不支持指定参数。"}"#.as_bytes()),
+            "当前模型不支持指定参数。"
+        );
+        for output in [
+            "private details",
+            r#"{"error":"private details","trace":"trace"}"#,
+        ] {
+            assert!(!chat_error(output.as_bytes()).contains("private"));
+        }
         let error = r#"{"type":"error","message":"找不到该任务。"}"#;
         assert_eq!(
             receive(error.as_bytes(), |_| panic!()).await.unwrap_err(),

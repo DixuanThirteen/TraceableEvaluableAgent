@@ -49,6 +49,29 @@ it('submits one chat query, cancels once and ignores delayed progress', async ()
   expect(invoke.mock.calls.map(call => call[0])).toEqual(['query_pr', 'cancel_query'])
 })
 
+it('keeps startup out of numbered steps and accepts only one decision per ticket', async () => {
+  const state = useQueries()
+  const task = Promise.withResolvers()
+  invoke.mockReturnValueOnce(task.promise).mockResolvedValue(undefined)
+  state.confirmTools.value = true
+  const pending = state.submit('thread', attachment, '确认')
+  const { onProgress, confirmTools } = invoke.mock.calls[0][1]
+  expect(confirmTools).toBe(true)
+  const budget = { step: 0, remaining: 2, limit: 2, milliseconds: 50000, tool: null, ticket: null }
+  onProgress.onmessage({ task_id: 'a', kind: 'started', budget })
+  expect(state.steps.value).toHaveLength(0)
+  expect(state.deadline.value).toBeGreaterThan(performance.now())
+  onProgress.onmessage({ task_id: 'a', kind: 'needs_number', budget: { ...budget, ticket: 42, step: 1 } })
+  await state.decide(true, 7)
+  await state.decide(false, 7)
+  expect(invoke).toHaveBeenCalledTimes(2)
+  expect(invoke).toHaveBeenLastCalledWith('decide_query', { ticket: 42, approve: true, number: 7 })
+  onProgress.onmessage({ task_id: 'a', kind: 'confirmed', budget: { ...budget, step: 2 } })
+  expect(state.steps.value.map(step => step.kind)).toEqual(['needs_number', 'confirmed'])
+  task.resolve({ status: 'succeeded' })
+  await pending
+})
+
 it('never applies stale cancellation errors or progress to a later chat query', async () => {
   const state = useQueries()
   const first = Promise.withResolvers()

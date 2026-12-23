@@ -1,16 +1,26 @@
 """通过真实 SDK 和 Rust MCP 子进程执行命令行查询，模型与 GitHub 由本机 HTTP 服务模拟。"""
 
 import asyncio
+import io
 import json
+import logging
+import os
 import re
+import sqlite3
+import subprocess
 import sys
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from threading import Thread
+from time import monotonic
 
 import mcp
 import pytest
 
-from traceable_agent import cli, services
+from traceable_agent import cli, desktop, llm_chat, services
+from traceable_agent.history import History
+from traceable_agent.model_config import resolve_model_config
 
 SOURCE = "https://github.com/owner/repo/pull/42"
 PULL = "/repos/owner/repo/pulls/42"
@@ -53,6 +63,8 @@ class FakeAPIs(BaseHTTPRequestHandler):
         body = json.dumps(data).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
+        if self.server.echo and self.headers.get("Authorization"):
+            self.send_header("X-Request-Id", self.headers["Authorization"])
         if link:
             self.send_header("Link", link)
         self.send_header("Content-Length", str(len(body)))
@@ -61,6 +73,7 @@ class FakeAPIs(BaseHTTPRequestHandler):
 
     def do_GET(self):
         self.server.paths.append(self.path)
+        self.server.github_auth.append(self.headers.get("Authorization"))
         if self.path == PULL:
             count = 51 if self.server.more_comments else len(self.server.comments)
             return self.respond({**PR, "comments": count})
@@ -86,6 +99,66 @@ class FakeAPIs(BaseHTTPRequestHandler):
     def do_POST(self):
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         self.server.requests.append(request)
+        self.server.routes.append((self.path, self.headers.get("Authorization")))
+        if self.path == "/missing-model/chat/completions":
+            return self.respond({"error": {"message": "Unknown model: abc"}}, 404)
+        if self.path == "/missing-route/chat/completions":
+            return self.respond({"error": {"message": "Unknown route"}}, 404)
+        if self.path.startswith("/probe"):
+            truncated = self.path.startswith("/probe-short/") or (
+                self.path.startswith("/probe-tool-short/") and "tools" in request
+            )
+            msg = {"role": "assistant", "content": "OK"}
+            if truncated:
+                msg["content"] = "O"
+            if "tools" in request:
+                msg = {
+                    "role": "assistant",
+                    "tool_calls": [
+                        {
+                            "id": 7 if self.path.startswith("/probe-id/") else "test-1",
+                            "type": "function",
+                            "function": {
+                                "name": "connection_ping",
+                                "arguments": '{"number":7}',
+                            },
+                        }
+                    ],
+                }
+            return self.respond(
+                {
+                    "id": "probe",
+                    "object": "chat.completion",
+                    "created": 1,
+                    "model": "mock",
+                    "choices": [
+                        {
+                            "index": 0,
+                            "message": msg,
+                            "finish_reason": "length" if truncated else "stop",
+                        }
+                    ],
+                }
+            )
+        if self.path == "/redirect/chat/completions":
+            self.send_response(307)
+            self.send_header("Location", "/other/chat/completions")
+            self.end_headers()
+            return
+        if self.path == "/denied/chat/completions":
+            return self.respond(
+                {"error": self.headers.get("Authorization")}, status=401
+            )
+        if self.path == "/unsupported/chat/completions":
+            return self.respond(
+                {
+                    "error": {
+                        "param": "reasoning_effort",
+                        "message": self.headers.get("Authorization"),
+                    }
+                },
+                status=400,
+            )
         messages = request["messages"]
         # 根据本轮对话中已有的工具结果推进预设调用序列，历史请求不影响下一次查询。
         step = sum(m["role"] == "tool" for m in messages)
@@ -107,12 +180,19 @@ class FakeAPIs(BaseHTTPRequestHandler):
                 ],
             }
         else:
-            message = {"role": "assistant", "content": "模拟模型摘要"}
+            message = {
+                "role": "assistant",
+                "content": "<thinking>internal-block</thinking>模拟模型摘要",
+                "reasoning": "internal-extra",
+            }
+            if self.server.echo:
+                message["content"] += self.headers.get("Authorization", "")
         self.respond(
             {
                 "id": "local-test",
                 "object": "chat.completion",
-                "model": request["model"],
+                "model": self.server.served_model or request["model"],
+                "usage": self.server.usage,
                 "created": 1,
                 "choices": [
                     {
@@ -127,17 +207,40 @@ class FakeAPIs(BaseHTTPRequestHandler):
         )
 
 
-@pytest.fixture
-def apis(monkeypatch):
-    if not services.SERVER.is_file():
-        pytest.fail("请先运行 cargo build --locked -p traceable-mcp-server")
+@contextmanager
+def _server():
     with ThreadingHTTPServer(("127.0.0.1", 0), FakeAPIs) as server:
         server.requests = []
+        server.routes = []
+        server.echo = False
+        server.served_model = None
+        server.usage = None
         server.paths = []
+        server.github_auth = []
         server.calls = ["list_pr_files"]
         server.comments = [COMMENT]
         server.comments_status = 200
         server.more_comments = False
+        thread = Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            yield server
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+@pytest.fixture
+def second_model():
+    with _server() as server:
+        yield server
+
+
+@pytest.fixture
+def apis(monkeypatch):
+    if not services.SERVER.is_file():
+        pytest.fail("请先运行 cargo build --locked -p traceable-mcp-server")
+    with _server() as server:
         url = f"http://127.0.0.1:{server.server_port}"
         monkeypatch.setenv("LLM_API_KEY", "local-test-credential")
         monkeypatch.setenv("LLM_BASE_URL", url + "/v1")
@@ -151,13 +254,63 @@ def apis(monkeypatch):
             return stdio(params)
 
         monkeypatch.setattr(mcp, "stdio_client", local_stdio)
-        thread = Thread(target=server.serve_forever)
-        thread.start()
-        try:
-            yield server
-        finally:
-            server.shutdown()
-            thread.join()
+        yield server
+
+
+@pytest.mark.parametrize("budget,kept", [(8192, 2), (4096, 1), (2048, 0)])
+def test_chat_reports_only_evidence_sent_after_trimming(
+    apis, tmp_path, monkeypatch, capsys, budget, kept
+):
+    db = tmp_path / "history.sqlite3"
+    monkeypatch.setattr(llm_chat, "DEFAULT_DATABASE", db)
+    apis.calls = []
+    ids = []
+    with History(db) as history:
+        # 两轮的回复和证据完全相同，裁剪后只能关联保留下来的任务。
+        for _ in range(2):
+            task = history.start("owner/repo", "PR #42 · files", thread_id="t")
+            ids.append(task)
+            args = {"repository": "owner/repo", "pr_number": 42}
+            history.event(task, "validated", args, 0)
+            history.event(
+                task, "tool_request", {"name": "list_pr_files", "arguments": args}, 0
+            )
+            history.event(
+                task,
+                "tool_result",
+                {
+                    **args,
+                    "source_url": SOURCE,
+                    "incomplete": False,
+                    "files": [
+                        {"filename": "file-marker-" + "x" * 2400, "status": "added"}
+                    ],
+                },
+                1,
+            )
+            history.finish(task, "succeeded", "ok", 2)
+            history.append_turn("t", "files", "ok", task)
+    request = {
+        "thread_id": "t",
+        "prompt": "继续",
+        "model_config": {
+            "api_key": "local-test-credential",
+            "base_url": f"http://127.0.0.1:{apis.server_port}/v1",
+            "model": "mock",
+            "api_type": "chat_completions",
+            "thinking": "default",
+            "generation": {"maxTokens": 128, "contextLength": budget},
+        },
+    }
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(request)))
+    llm_chat.main()
+    reply = json.loads(capsys.readouterr().out)
+    sent = json.dumps(apis.requests[0]["messages"])
+    assert sent.count("file-marker-") == kept
+    assert not any(identifier in sent for identifier in ids)
+    assert reply["execution"]["evidenceTaskIds"] == ids[len(ids) - kept :]
+    with History(db) as history:
+        assert history.conversation("t")[-1]["execution"] == reply["execution"]
 
 
 @pytest.fixture
@@ -186,8 +339,355 @@ def test_catalog_is_discovered_without_model_or_github_requests(apis, monkeypatc
     assert not apis.requests and not apis.paths
 
 
+@pytest.mark.parametrize(
+    "path,service,reply,tools,count",
+    [
+        ("probe", "ok", "ok", "ok", 2),
+        ("probe-short", "ok", "length", "pending", 1),
+        ("probe-tool-short", "ok", "ok", "length", 2),
+        ("probe-id", "ok", "ok", "unsupported", 2),
+        ("missing-model", "ok", "model", "pending", 1),
+        ("missing-route", "address", "pending", "pending", 1),
+        ("denied", "ok", "auth", "pending", 1),
+        ("redirect", "address", "pending", "pending", 1),
+        ("unsupported", "ok", "parameters", "pending", 1),
+    ],
+)
+def test_manual_model_check(apis, monkeypatch, path, service, reply, tools, count):
+    from traceable_agent.probe import check_model
+
+    monkeypatch.setenv("LLM_BASE_URL", f"http://127.0.0.1:{apis.server_port}/{path}")
+    check = asyncio.run(check_model(resolve_model_config()))
+    assert check == {"service": service, "reply": reply, "tools": tools}
+    assert not apis.paths
+    assert len(apis.requests) == count
+    assert "tools" not in apis.requests[0]
+
+
+def test_github_credential_bootstrap_is_not_a_tool(apis, monkeypatch):
+    token = "synthetic-github-credential"
+    stdio = mcp.stdio_client
+
+    def verify_transport(params):
+        assert token not in str(params)
+        assert params.args == ["--github-stdin"]
+        return stdio(params)
+
+    async def discover():
+        async with services.tool_session(token) as (_, tools):
+            assert len(tools) == 3
+            assert token not in str(tools)
+
+    monkeypatch.setattr(mcp, "stdio_client", verify_transport)
+    asyncio.run(discover())
+    assert not apis.requests and not apis.paths
+
+
+def test_chat_completions_preserves_model_specific_effort(second_model):
+    second_model.calls = []
+    profile = {
+        "base_url": f"http://127.0.0.1:{second_model.server_port}/v1",
+        "api_type": "chat_completions",
+        "api_key": "local-test-credential",
+    }
+    for model, effort in [
+        ("provider/DeepSeek-Flash", "max"),
+        ("other-model", "xhigh"),
+        ("other-model", "ultra"),
+    ]:
+        config = resolve_model_config(
+            {"model_config": {**profile, "model": model, "thinking": effort}}
+        )
+        llm_chat.ask_model("hello", config=config)
+        request = second_model.requests[-1]
+        assert request["model"] == model
+        assert request["reasoning_effort"] == effort
+        assert "thinking" not in request
+
+
+def test_off_sampling_usage_and_chat_history(
+    second_model, tmp_path, monkeypatch, capsys
+):
+    second_model.calls = []
+    second_model.served_model = "actual-revision"
+    second_model.usage = {
+        "prompt_tokens": 45,
+        "completion_tokens": 12,
+        "total_tokens": 57,
+        "completion_tokens_details": {"reasoning_tokens": 7},
+        "reasoning": "internal-usage",
+    }
+    db = tmp_path / "chat.sqlite3"
+    monkeypatch.setattr(llm_chat, "DEFAULT_DATABASE", db)
+    fields = {
+        "base_url": f"http://127.0.0.1:{second_model.server_port}/v1",
+        "api_type": "chat_completions",
+        "model": "generic",
+        "thinking": "off",
+        "api_key": "local-test-credential",
+        "generation": {
+            "timeoutSeconds": 19,
+            "temperature": 0,
+            "topP": 0.8,
+            "maxTokens": 64,
+            "contextLength": 4096,
+        },
+    }
+    request = {"thread_id": "thread", "prompt": "hello", "model_config": fields}
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(request)))
+    llm_chat.main()
+    reply = json.loads(capsys.readouterr().out)
+    assert reply["answer"] == "模拟模型摘要"
+    assert reply["execution"] == {
+        **fields["generation"],
+        "evidenceTaskIds": [],
+        "model": "generic",
+        "thinking": "off",
+        "calls": [
+            {
+                "model": "actual-revision",
+                "promptTokens": 45,
+                "completionTokens": 12,
+                "totalTokens": 57,
+            }
+        ],
+    }
+    (sent,) = second_model.requests
+    assert sent["reasoning_effort"] == "none"
+    assert (
+        sent["max_tokens"] == 64 and sent["temperature"] == 0 and sent["top_p"] == 0.8
+    )
+    assert set(sent) == {
+        "model",
+        "reasoning_effort",
+        "max_tokens",
+        "temperature",
+        "top_p",
+        "messages",
+    }
+    with History(db) as history:
+        assert history.conversation("thread")[0]["execution"] == reply["execution"]
+    assert b"internal-" not in db.read_bytes()
+    assert b"local-test-credential" not in db.read_bytes()
+    config = resolve_model_config(
+        {"model_config": {**fields, "model": "DeepSeek-flash", "generation": {}}}
+    )
+    llm_chat.ask_model("hello", config=config)
+    assert second_model.requests[-1]["thinking"] == {"type": "disabled"}
+    assert "reasoning_effort" not in second_model.requests[-1]
+
+
+def test_unsupported_effort_reports_safe_error_without_replaying_failure(
+    second_model, tmp_path, monkeypatch, capsys
+):
+    db = tmp_path / "failure.sqlite3"
+    monkeypatch.setattr(llm_chat, "DEFAULT_DATABASE", db)
+    second_model.calls = []
+    url = f"http://127.0.0.1:{second_model.server_port}"
+    fields = {
+        "base_url": url + "/unsupported",
+        "api_type": "chat_completions",
+        "model": "generic",
+        "thinking": "high",
+        "api_key": "local-test-credential",
+    }
+    request = {"thread_id": "retry", "prompt": "failed", "model_config": fields}
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(request)))
+    with pytest.raises(SystemExit) as exit_info:
+        llm_chat.main()
+    assert exit_info.value.code == 1
+    output = capsys.readouterr()
+    assert "跟随模型默认" in json.loads(output.out)["error"]
+    assert "local-test-credential" not in output.out + output.err
+    with History(db) as history:
+        assert history.conversation("retry") == []
+    with sqlite3.connect(db) as connection:
+        (stored,) = connection.execute(
+            "SELECT execution FROM model_executions WHERE failed_thread_id='retry'"
+        ).fetchone()
+    connection.close()
+    assert json.loads(stored)["calls"] == [
+        {
+            "model": "generic",
+            "promptTokens": None,
+            "completionTokens": None,
+            "totalTokens": None,
+        }
+    ]
+    assert b"local-test-credential" not in db.read_bytes()
+    request["prompt"] = "retry"
+    fields.update(thinking="default", base_url=url + "/v1")
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(request)))
+    llm_chat.main()
+    assert json.loads(capsys.readouterr().out)["answer"] == "模拟模型摘要"
+    retry = second_model.requests[-1]
+    assert "reasoning_effort" not in retry and "failed" not in str(retry)
+
+
+def test_desktop_snapshot_and_redacted_history(
+    apis, second_model, command, tmp_path, monkeypatch, capsys, caplog
+):
+    # 模拟两个不同 API 根地址和一套无关的 SDK 环境变量。
+    key = "session-credential"
+    raw = {
+        "base_url": f"http://127.0.0.1:{second_model.server_port}/other/",
+        "api_type": "chat_completions",
+        "model": "second-model",
+        "thinking": "medium",
+        "api_key": key,
+    }
+    monkeypatch.setenv("OPENAI_CUSTOM_HEADERS", "authorization: Bearer unrelated-key")
+    caplog.set_level(logging.DEBUG)
+    for name in ("openai._base_client", "httpcore2.http11"):
+        caplog.set_level(logging.DEBUG, logger=name)
+    apis.echo = second_model.echo = True
+    db = tmp_path / "records.sqlite3"
+    monkeypatch.setattr(llm_chat, "DEFAULT_DATABASE", db)
+    apis.calls = second_model.calls = []
+    for selection in ({}, {"model_config": raw}):
+        chat = {"thread_id": "thread", "prompt": "hello", **selection}
+        monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(chat)))
+        llm_chat.main()
+        output = capsys.readouterr()
+        assert json.loads(output.out)["answer"] == "模拟模型摘要Bearer [REDACTED]"
+        assert not output.err
+
+    # 模拟桌面进程在收到结果前一直持有控制管道，保留实际的 Agent、MCP 和 GitHub 请求。
+    second_model.calls = ["list_pr_files"]
+    request = {
+        "action": "query",
+        "repository": "owner/repo",
+        "question": "PR #42 改了什么？",
+        "thread_id": "thread",
+        "prompt": "PR 文件",
+        "model_config": raw,
+    }
+    spawn = mcp.client.stdio._create_platform_compatible_process
+    environments = []
+
+    async def capture_environment(*args, **kwargs):
+        environments.append(kwargs["env"])
+        return await spawn(*args, **kwargs)
+
+    monkeypatch.setattr(
+        mcp.client.stdio, "_create_platform_compatible_process", capture_environment
+    )
+    read_fd, write_fd = os.pipe()
+    with History(db) as history, os.fdopen(read_fd, "rb", buffering=0) as reader:
+        try:
+            task = desktop._dispatch(history, request, monotonic(), reader)
+        finally:
+            os.close(write_fd)
+        assert task["status"] == "succeeded"
+        assert task["detail"] == "模拟模型摘要Bearer [REDACTED]"
+        assert [
+            e["payload"]["model"]
+            for e in task["events"]
+            if e["kind"] == "model_request"
+        ] == ["second-model"] * 2
+        assert len(history.conversation("thread")) == 3
+
+    assert apis.routes == [("/v1/chat/completions", "Bearer local-test-credential")]
+    assert second_model.routes == [("/other/chat/completions", f"Bearer {key}")] * 3
+    assert apis.github_auth == [None] and not second_model.paths
+    (first,) = apis.requests
+    assert first["model"] == "mock-model" and "reasoning_effort" not in first
+    assert "thinking" not in first
+    assert all(
+        r["model"] == "second-model" and r["reasoning_effort"] == "medium"
+        for r in second_model.requests
+    )
+    output = capsys.readouterr()
+    exported = command("show", task["id"])
+    assert json.loads(exported) == task
+    assert len(environments) == 1
+    assert not any(name.startswith(("LLM_", "OPENAI_")) for name in environments[0])
+    for secret in (key, "local-test-credential", "unrelated-key"):
+        assert secret.encode() not in db.read_bytes()
+        assert secret not in exported + output.out + output.err + caplog.text
+        assert secret not in json.dumps(apis.requests + second_model.requests)
+        assert secret not in str(environments)
+
+
+@pytest.mark.parametrize("path,status", [("redirect", 307), ("denied", 401)])
+def test_no_model_redirect_or_error_echo(apis, monkeypatch, path, status):
+    monkeypatch.setenv("LLM_BASE_URL", f"http://127.0.0.1:{apis.server_port}/{path}")
+    with pytest.raises(services.QueryError) as error:
+        llm_chat.ask_model("hello")
+    assert str(error.value) == f"模型服务返回 HTTP {status}。"
+    assert error.value.__context__ is None
+    assert len(apis.requests) == 1
+
+
+@pytest.mark.skipif(
+    not os.getenv("TRACEABLE_TEST_RESOURCE_DIR"), reason="需要指定 Windows 安装目录"
+)
+def test_installed_chat_and_reopen(apis, tmp_path):
+    # 普通聊天与查询协议不同。以本机模拟模型验证安装包中的两个入口共用同一个库。
+    runtime = Path(os.environ["TRACEABLE_TEST_RESOURCE_DIR"]) / "runtime"
+    agent = runtime / "agent/traceable-agent.exe"
+    data = tmp_path / "独立 数据"
+    apis.calls = []
+
+    def invoke(request, *args):
+        result = subprocess.run(
+            [agent, *args],
+            cwd=tmp_path,
+            env={
+                **os.environ,
+                "TRACEABLE_AGENT_DATA_DIR": str(data),
+                "TRACEABLE_MCP_SERVER": str(runtime / "traceable-mcp-server.exe"),
+            },
+            input=json.dumps(request, ensure_ascii=False) + "\n",
+            capture_output=True,
+            encoding="utf-8",
+            timeout=30,
+            check=True,
+        )
+        return json.loads(result.stdout)
+
+    prompt = "安装后还能看到这条消息吗？"
+    reply = invoke({"thread_id": "test", "prompt": prompt}, "chat")
+    assert reply["answer"] == "模拟模型摘要"
+    assert apis.requests[0]["messages"][-1]["content"] == prompt
+    rows = invoke({"action": "conversation", "id": "test"})["data"]
+    assert rows[0]["prompt"] == prompt and rows[0]["answer"] == reply["answer"]
+    assert rows[0]["execution"] == reply["execution"]
+    assert len(apis.requests) == 1 and not apis.paths
+    assert b"local-test-credential" not in (data / "history.sqlite3").read_bytes()
+
+
+def test_experiment_validates_all_questions_before_sending(apis, command):
+    command("experiment", "--repo", "owner/repo", "PR #42 文件", "缺少编号", code=2)
+    assert not apis.requests and not apis.paths
+    assert not command("history")
+
+
+def test_experiment_applies_one_override_to_every_call(apis, command):
+    output = command(
+        "experiment",
+        "--repo",
+        "owner/repo",
+        "--thinking",
+        "low",
+        "PR #42 改了哪些文件？",
+        "PR #42 有没有重命名？",
+    )
+    assert output.count("模拟模型摘要") == 2
+    assert len(apis.requests) == 4
+    assert all(request["reasoning_effort"] == "low" for request in apis.requests)
+    rows = command("history").splitlines()
+    assert len(rows) == 2
+    for row in rows:
+        task = json.loads(command("show", row.split()[0]))
+        assert task["execution"]["thinking"] == "low"
+        assert len(task["execution"]["calls"]) == 2
+
+
 def test_cli_query_then_reopen_history(apis, command, monkeypatch, tmp_path):
     db = tmp_path / "records.sqlite3"
+    apis.usage = {"prompt_tokens": 150, "completion_tokens": 28, "total_tokens": 178}
+    apis.served_model = "actual-model"
 
     output = command("query", "--repo", "owner/repo", "PR #42 改了哪些文件？")
     assert "模拟模型摘要" in output
@@ -206,6 +706,7 @@ def test_cli_query_then_reopen_history(apis, command, monkeypatch, tmp_path):
         assert fn["parameters"]["required"] == ["pr_number"]
         assert fn["parameters"]["additionalProperties"] is False
     assert second["messages"][-1]["tool_call_id"] == "call-1"
+    assert second["messages"][-2]["reasoning_content"] == "internal-reasoning"
     assert json.loads(second["messages"][-1]["content"])["incomplete"] is True
 
     failure = command("query", "--repo", "owner/repo", "PR #99 改了哪些文件？", code=1)
@@ -218,6 +719,20 @@ def test_cli_query_then_reopen_history(apis, command, monkeypatch, tmp_path):
         task = json.loads(command("show", task_id))
         assert task["status"] == status
         assert task["elapsed_ms"] >= 0
+        assert task["execution"] == {
+            "model": "mock-model",
+            "thinking": "default",
+            "timeoutSeconds": 45,
+            "calls": [
+                {
+                    "model": "actual-model",
+                    "promptTokens": 150,
+                    "completionTokens": 28,
+                    "totalTokens": 178,
+                }
+            ]
+            * (2 if status == "succeeded" else 1),
+        }
         events = {e["kind"]: e["payload"] for e in task["events"]}
         assert events["model_request"]["model"] == "mock-model"
         assert events["tool_request"]["arguments"]["repository"] == "owner/repo"
@@ -231,6 +746,7 @@ def test_cli_query_then_reopen_history(apis, command, monkeypatch, tmp_path):
     ]
     assert b"local-test-credential" not in db.read_bytes()
     assert b"internal-reasoning" not in db.read_bytes()
+    assert b"internal-" not in db.read_bytes()
 
 
 def test_overview_and_discussion_survive_two_tool_calls_and_reopen(apis, command):

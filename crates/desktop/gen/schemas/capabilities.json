@@ -1,1 +1,1 @@
-{}
+{"main":{"identifier":"main","description":"允许主窗口的原生标题栏跟随外观设置。","local":true,"windows":["main"],"permissions":["core:window:allow-set-theme"]}}

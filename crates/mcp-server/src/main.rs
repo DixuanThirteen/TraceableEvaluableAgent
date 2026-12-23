@@ -5,7 +5,7 @@ use rmcp::{
     ServerHandler, ServiceExt,
     handler::server::wrapper::Parameters,
     model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerConfig},
-    tool, tool_handler, tool_router, transport,
+    tool, tool_handler, tool_router,
 };
 use traceable_mcp_server::{GitHub, PrQuery, VerifiedPull};
 
@@ -70,11 +70,29 @@ impl Tools {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    use tokio::io::{AsyncBufReadExt, BufReader, stdin, stdout};
+    let mut input = BufReader::new(stdin());
+    let github = if std::env::args().nth(1).as_deref() == Some("--github-stdin") {
+        // 先消费仅本机使用的凭据帧，再把同一个缓冲区交给 MCP，避免遗失初始化消息。
+        let mut line = String::new();
+        input.read_line(&mut line).await?;
+        let frame: serde_json::Value = serde_json::from_str(&line).map_err(|_| "无效的凭据帧")?;
+        if frame["method"] != "local/github" {
+            return Err("缺少 GitHub 凭据".into());
+        }
+        GitHub::with_token(
+            frame["params"]["token"]
+                .as_str()
+                .ok_or("缺少 GitHub 凭据")?,
+        )?
+    } else {
+        GitHub::new()?
+    };
     Tools {
-        github: GitHub::new()?,
+        github,
         verified: Arc::default(),
     }
-    .serve(transport::stdio())
+    .serve((input, stdout()))
     .await?
     .waiting()
     .await?;

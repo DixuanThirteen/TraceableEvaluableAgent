@@ -47,6 +47,36 @@ def test_history_survives_restart_and_reuses_repository_session(tmp_path):
         assert history.get("missing") is None
 
 
+def test_history_summary_tracks_pending_declined_and_partial_without_payload(tmp_path):
+    with History(tmp_path / "history.db") as db:
+        task = db.start("owner/repo", "PR #42")
+        for kind in ("needs_number", "awaiting_confirmation"):
+            db.event(task, kind, {}, 1)
+            row = db.recent()[0]
+            assert row["status"] == "running"
+            assert row["last_event"] == kind
+        db.event(task, "confirmed", {}, 1)
+        assert "last_event" not in db.recent()[0]
+        db.event(task, "tool_result", {"files": []}, 2)
+        assert "has_result" not in db.recent()[0]
+        db.event(task, "declined", {}, 1)
+        db.finish(task, "cancelled", "已拒绝", 20)
+        row = db.recent()[0]
+        assert row["status"] == "cancelled"
+        assert row["last_event"] == "declined"
+        assert row["has_result"] is True
+        assert "events" not in row
+        detail = db.get(task)
+        assert detail.pop("events")[-1]["kind"] == "declined"
+        assert detail == row
+
+        failed = db.start("owner/repo", "PR #43")
+        db.event(failed, "tool_result", {"files": []}, 2)
+        db.event(failed, "error", {}, 1)
+        db.finish(failed, "failed", "第二次查询失败", 10)
+        assert db.recent()[0]["has_result"] is True
+
+
 @pytest.mark.parametrize("status", ["cancelled", "timeout", "failed", "succeeded"])
 def test_late_result_cannot_change_terminal_task(tmp_path, status):
     path = tmp_path / "history.sqlite"
@@ -118,3 +148,21 @@ def test_short_placeholder_does_not_change_tool_schema(tmp_path, monkeypatch):
         payload = {"files": [{"filename": "新文件🌳"}]}
         history.event(task, "tool_result", payload, 15)
         assert history.get(task)["events"][0]["payload"] == payload
+
+
+def test_single_letter_placeholder_preserves_tool_results_and_redacts_auth(tmp_path):
+    with History(tmp_path / "history.sqlite") as history:
+        task = history.start("alpha/project", "PR #42 changed files", secret="a")
+        payload = {
+            "files": [{"filename": "main/a.py", "status": "added"}],
+            "source_url": "https://github.com/alpha/project/pull/42",
+        }
+        history.event(task, "tool_result", payload, 10)
+        history.event(task, "model_reply", {"content": "a"}, 20)
+        history.finish(task, "succeeded", 'a file added. {"api_key": "a"}', 30)
+        saved = history.get(task)
+        assert saved["repository"] == "alpha/project"
+        assert saved["question"] == "PR #42 changed files"
+        assert saved["events"][0]["payload"] == payload
+        assert saved["events"][1]["payload"] == {"content": "[REDACTED]"}
+        assert saved["detail"] == 'a file added. {"api_key": "[REDACTED]"}'

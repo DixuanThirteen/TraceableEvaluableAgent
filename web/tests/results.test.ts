@@ -4,14 +4,29 @@ import { renderToString } from 'vue/server-renderer'
 import AnswerText from '../src/components/AnswerText.vue'
 import App from '../src/App.vue'
 import QueryResult from '../src/components/QueryResult.vue'
+import ExecutionDetails from '../src/components/ExecutionDetails.vue'
 import type { Task } from '../src/query'
 
 // 通过服务端渲染检查初始标记和文本转义，挂载后的桌面交互另行验收。
 const invoke = vi.hoisted(() => vi.fn())
 vi.mock('@tauri-apps/api/core', () => ({ invoke }))
 
+it('shows reported usage once per call, preserves zeroes and treats partial totals as unknown', async () => {
+  const execution = {
+    model: 'requested', thinking: 'off' as const, timeoutSeconds: 22, temperature: 0,
+    calls: [
+      { model: 'actual', promptTokens: 80, completionTokens: 0, totalTokens: 80 },
+      { model: 'actual', promptTokens: 23, completionTokens: 8, totalTokens: 31 },
+    ],
+  }
+  const html = await renderToString(h(ExecutionDetails, { execution }))
+  for (const value of ['111 tokens', '温度 0', '22 秒', '关闭', '2 · actual']) expect(html).toContain(value)
+  const partial = { ...execution, calls: [execution.calls[0], { ...execution.calls[1], totalTokens: null }] }
+  expect(await renderToString(h(ExecutionDetails, { execution: partial }))).toContain('总用量未知')
+})
+
 it('keeps one chat workspace with the attachment picker and read-only task history', async () => {
-  vi.stubGlobal('window', { innerWidth: 1200 })
+  vi.stubGlobal('window', { matchMedia: () => ({ matches: false }) })
   try {
     const html = await renderToString(h(App))
     expect(html).toContain('新聊天')
@@ -34,6 +49,28 @@ it('formats inline PR identifiers without interpreting model output as HTML', as
   expect(html).toMatch(/<code[^>]*>main<\/code>/)
   expect(html).toContain('&lt;img src=x&gt; &amp; 其他')
   expect(html).not.toContain('<img')
+})
+
+it('keeps literal code, indentation and incomplete fences safe in keyboard-scrollable answers', async () => {
+  const line = '  <script>**原样**</script> ' + '很长的中文路径/'.repeat(50)
+  const text = ['**示例**', '```html', line, '```', '结束', '```', '**未闭合**'].join('\r\n')
+  const html = await renderToString(h(AnswerText, { text }))
+  expect(html).toMatch(/<strong[^>]*>示例<\/strong>/)
+  expect(html).toMatch(/<pre[^>]*tabindex="0"[^>]*><code[^>]*>  &lt;script&gt;\*\*原样\*\*&lt;\/script&gt;/)
+  expect(html).toContain('很长的中文路径/'.repeat(50))
+  expect(html).toContain('```\n**未闭合**')
+  expect(html).not.toContain('<script>')
+})
+
+it('preserves long unbroken errors and shows a textual failure label in replay', async () => {
+  const detail = '读取失败 ' + 'x'.repeat(1536)
+  const task: Task = {
+    id: 'failed', repository: 'owner/repo', question: '任务',
+    status: 'failed', detail, started_at: '2026-12-18T09:00:00Z', elapsed_ms: 4, events: [],
+  }
+  const html = await renderToString(h(QueryResult, { task, replay: true }))
+  expect(html).toContain(detail)
+  expect(html).toMatch(/<span class="status failed"[^>]*>.*失败/)
 })
 
 it('replays a saved discussion with an escaped body and a verified GitHub permalink', async () => {

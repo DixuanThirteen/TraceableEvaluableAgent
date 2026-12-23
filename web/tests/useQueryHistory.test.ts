@@ -1,10 +1,58 @@
 import { beforeEach, expect, it, vi } from 'vitest'
 import { useQueryHistory } from '../src/useQueryHistory'
 import { useChats } from '../src/useChats'
+import { evidenceFor, taskState, type TaskSummary } from '../src/query'
+import { checksFor } from '../src/taskEvidence'
 
 const invoke = vi.hoisted(() => vi.fn())
 vi.mock('@tauri-apps/api/core', () => ({ invoke, Channel: class {} }))
 beforeEach(() => invoke.mockReset())
+
+const summary: TaskSummary = {
+  id: 'task', repository: 'demo/project', question: 'PR #42', started_at: '2026-12-23T00:00:00Z',
+  status: 'running', elapsed_ms: null, detail: '',
+}
+
+it.each(['timeout', 'failed', 'cancelled', 'interrupted'] as const)('blocks retry advice until the receipt is checked for %s', async status => {
+  const task = { ...summary, status, needs_receipt: true, events: [
+    { kind: 'validated', payload: { pr_number: 42 }, elapsed_ms: 1 },
+  ] }
+  const notes = checksFor(task, evidenceFor(task), false, true).join(' ')
+  expect(notes).toContain('核对回执')
+  expect(notes).not.toContain('重新查询')
+  expect(taskState(task).label).toContain('待核对回执')
+  const chat = useChats()
+  await chat.requery({ prompt: 'p', answer: 'a', task })
+  expect(invoke).not.toHaveBeenCalled()
+})
+
+it.each([
+  ['needs_number', '等待补充编号'], ['awaiting_confirmation', '等待确认'], ['declined', '已拒绝'],
+] as const)('uses the same label for %s in summaries and events', (kind, label) => {
+  const status = kind === 'declined' ? 'cancelled' : 'running'
+  const listed = taskState({ ...summary, status, last_event: kind })
+  const detail = taskState({ ...summary, status, events: [{ kind, payload: {}, elapsed_ms: 5 }] })
+  expect(listed.label).toBe(label)
+  expect(detail).toEqual(listed)
+})
+
+it('retains the original terminal status alongside partial success', () => {
+  const failed = { ...summary, status: 'failed' as const, has_result: true }
+  expect(taskState(failed)).toEqual({ label: '失败', partial: true })
+  expect(taskState(failed, false, true).partial).toBe(false)
+  expect(taskState({ ...summary, last_event: 'needs_number', status: 'timeout' }).label).toBe('已超时')
+})
+
+it('updates the summary after the pending decision resolves while viewing the detail', async () => {
+  const history = useQueryHistory()
+  invoke.mockResolvedValueOnce([{ ...summary, last_event: 'awaiting_confirmation' }])
+    .mockResolvedValueOnce({ ...summary, status: 'cancelled', last_event: 'declined', events: [] })
+  await history.load()
+  await history.load(summary.id)
+  history.back()
+  expect(taskState(history.records.value[0]).label).toBe('已拒绝')
+  expect(history.records.value[0]).not.toHaveProperty('events')
+})
 
 it('reads previous tasks on demand without modifying a chat draft or its PR', async () => {
   const chat = useChats()

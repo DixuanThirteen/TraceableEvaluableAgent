@@ -2,12 +2,16 @@
 
 import asyncio
 import json
+import secrets
 import sys
 from contextlib import suppress
 from threading import Thread
 from time import monotonic, time
 
 from .history import DEFAULT_DATABASE, History
+from .model_config import ModelConfigError, resolve_model_config
+from .storage import StorageError
+from .threads import ThreadError
 
 
 def _send(**message):
@@ -15,12 +19,47 @@ def _send(**message):
     print(json.dumps(message, ensure_ascii=False), flush=True)
 
 
-async def _query(history, request, started, stream):
-    from .agent import run_query
+async def _query(history, request, started, stream, config):
+    from .agent import TOOL_LIMIT, run_query, time_limit
 
     loop = asyncio.get_running_loop()
     current = asyncio.current_task()
     task_id = None
+    interactive = request.get("interactive") is True
+    remaining = TOOL_LIMIT
+    step = 0
+    tool = None
+    ticket = None
+    decision = None
+
+    def decide(message):
+        if decision and not decision.done() and message.get("ticket") == ticket:
+            decision.set_result(message)
+
+    async def review(run, name, number, missing):
+        nonlocal tool, ticket, decision
+        tool = name
+        if not missing and not request.get("confirm_tools"):
+            return True
+        # 一次只允许当前步骤的答复唤醒等待者，控制标识不入库。
+        ticket = secrets.randbits(48)
+        decision = loop.create_future()
+        try:
+            run.record(
+                "needs_number" if missing else "awaiting_confirmation", {"name": name}
+            )
+            reply = await decision
+        finally:
+            ticket = decision = None
+        if reply.get("approve") is not True:
+            run.record("declined", {"name": name})
+            return False
+        if type(reply.get("number")) is not int or reply["number"] != number:
+            from .services import QueryError
+
+            raise QueryError("确认编号与已绑定的 PR 不一致，已阻止调用。")
+        run.record("confirmed", {"name": name, "pr_number": number})
+        return True
 
     def stop(cancelled):
         if current.done():
@@ -34,18 +73,47 @@ async def _query(history, request, started, stream):
     def watch():
         # 阻塞读取放到守护线程。取消任务及写入 SQLite 都回到创建连接的事件循环执行。
         try:
-            cancelled = json.loads(stream.readline()) == {"action": "cancel"}
+            while True:
+                message = json.loads(stream.readline())
+                if (
+                    interactive
+                    and isinstance(message, dict)
+                    and message.get("action") == "decide"
+                ):
+                    with suppress(RuntimeError):
+                        loop.call_soon_threadsafe(decide, message)
+                    continue
+                cancelled = message == {"action": "cancel"}
+                break
         except (OSError, ValueError, RecursionError):
             cancelled = False  # 管道已关闭或控制消息损坏。
         with suppress(RuntimeError):  # 查询结束时事件循环可能已关闭。
             loop.call_soon_threadsafe(stop, cancelled)
 
     def progress(identifier, kind):
-        nonlocal task_id
+        nonlocal task_id, remaining, step, tool
         if kind == "started":
             task_id = identifier
             Thread(target=watch, daemon=True).start()
-        _send(type="progress", task_id=identifier, kind=kind)
+        extra = {}
+        if interactive:
+            # started 只表示进程已接管任务。其余通知与已保存的事件一一对应。
+            if kind != "started":
+                step += 1
+            if kind == "tool_request":
+                remaining -= 1
+            seconds = time_limit(config) - (monotonic() - started)
+            extra["budget"] = {
+                "step": step,
+                "remaining": remaining,
+                "limit": TOOL_LIMIT,
+                "milliseconds": max(0, int(seconds * 1000)),
+                "tool": tool,
+                "ticket": ticket,
+            }
+            if kind == "tool_result":
+                tool = None
+        _send(type="progress", task_id=identifier, kind=kind, **extra)
 
     try:
         return await run_query(
@@ -54,6 +122,12 @@ async def _query(history, request, started, stream):
             request["question"],
             started=started,
             progress=progress,
+            config=config,
+            github_token=request.get("github_token"),
+            thread_id=request.get("thread_id"),
+            parent_id=request.get("parent_id"),
+            prompt=request.get("prompt"),
+            review=review if interactive else None,
         )
     except asyncio.CancelledError:
         return history.get(task_id)
@@ -63,12 +137,18 @@ def _dispatch(history, request, started, stream):
     if not isinstance(request, dict):
         raise TypeError
     action = request.get("action")
+    if action == "local_data":
+        return history.manage_data(request)
     if action == "pr_tools":
         from .services import tool_catalog
 
         return asyncio.run(tool_catalog())
     if action == "threads":
-        return history.threads()
+        return history.threads(request.get("keyword") or "")
+    if action == "change_thread":
+        return history.change_thread(
+            request["id"], request["operation"], request.get("value")
+        )
     if action == "conversation" and isinstance(request.get("id"), str):
         return history.conversation(request["id"])
     if action == "history":
@@ -86,13 +166,10 @@ def _dispatch(history, request, started, stream):
             if type(submitted) is not int or submitted < 0:
                 raise ValueError
             started = min(started, monotonic() - (time() - submitted / 1000))
-        task = asyncio.run(_query(history, request, started, stream))
-        if request.get("thread_id") and task:
-            # 对话保留用户手写的问题，带编号的查询和证据通过任务 ID 找回。
-            history.append_turn(
-                request["thread_id"], request["prompt"], task["detail"], task["id"]
-            )
-        return task
+        config = resolve_model_config(request) if "model_config" in request else None
+        if request.get("thread_id") and not isinstance(request.get("prompt"), str):
+            raise ValueError
+        return asyncio.run(_query(history, request, started, stream, config))
     raise ValueError
 
 
@@ -104,8 +181,15 @@ def main(database=DEFAULT_DATABASE):
         line = stream.readline()
         started = monotonic()
         request = json.loads(line)
-        with History(database) as history:
-            data = _dispatch(history, request, started, stream)
+        if isinstance(request, dict) and request.get("action") == "check_model":
+            from .probe import check_model
+
+            data = asyncio.run(check_model(resolve_model_config(request)))
+        else:
+            with History(database) as history:
+                data = _dispatch(history, request, started, stream)
+    except (ModelConfigError, ThreadError, StorageError) as error:
+        _send(type="error", message=str(error))
     except (TypeError, ValueError, KeyError, OverflowError):
         _send(type="error", message="请求无效，请检查仓库名（owner/repo）和任务参数。")
     except Exception:  # noqa: BLE001 - 避免将未知异常中的敏感信息写入管道。

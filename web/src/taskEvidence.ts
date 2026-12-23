@@ -1,0 +1,97 @@
+import { eventLabel, type Task, type evidenceFor, validRepository } from './query'
+
+type Evidence = ReturnType<typeof evidenceFor>
+export type Section = 'overview' | 'files' | 'comments' | 'trace'
+export interface Fact { label: string; text: string; section: Section; step: number }
+
+// 每项事实指回提供它的原始步骤，同一工具重试后只引用最后一次核验结果。
+export function factsFor(task: Task, evidence: Evidence): Fact[] {
+  const facts: Fact[] = []
+  const { overview, files, comments } = evidence
+  function add(section: Exclude<Section, 'trace'>, label: string, text: string) {
+    const step = task.events.reduce((last, event, i) =>
+      event.kind === 'tool_result' && event.payload && Object.hasOwn(event.payload, section) ? i : last, -1)
+    facts.push({ label, text, section, step })
+  }
+  if (overview) {
+    const pr = overview.data
+    const state = { open: '开放', closed: '关闭', merged: '已合并' }[pr.state]
+    add('overview', '概况', `${pr.head_ref} → ${pr.base_ref} · ${state} · ${pr.changed_files} 个文件`)
+  }
+  if (files) add('files', '变更文件', `已返回 ${files.data.length} 个，重命名 ${files.data.filter(f => f.status === 'renamed').length} 个`)
+  if (comments) add('comments', '主讨论区', `${comments.data.length} 条评论，${new Set(comments.data.map(c => c.author)).size} 位参与者`)
+  return facts
+}
+
+export function guidance(reason: string) {
+  if (/限流|额度|429|rate limit/i.test(reason)) return '请求受限。查看服务额度或重置时间，到期后重试。'
+  if (/权限|令牌|凭据|认证|鉴权|无权|401|403|仅允许读取公开仓库/i.test(reason)) return '访问受限。请核对仓库可见性及设置中的服务凭据。'
+  if (/过期|已失效|已更新|已变化|不再存在/.test(reason)) return '数据可能已过期。请刷新对象并重新查询。'
+  if (/超时|timeout/i.test(reason)) return '等待超时。请检查网络或缩小查询范围后重试。'
+  if (/中断|断开|未及时退出/.test(reason)) return '连接已中断。先刷新查询记录，核对终态后再重试。'
+  return ''
+}
+
+export function checksFor(task: Task, evidence: Evidence, hasFacts: boolean, newer: boolean) {
+  if (task.needs_receipt) return ['外部操作结果不明，请先核对回执，禁止重复执行。']
+  const notes: string[] = []
+  const last = task.events.at(-1)
+  const failed = task.status !== 'succeeded' && task.status !== 'running'
+  if (failed && hasFacts) notes.push('部分成功。已保留返回的证据，请核对未完成的步骤。')
+  if (task.status === 'running') {
+    if (last?.kind === 'needs_number') notes.push('等待补充编号。请返回发起查询的窗口核对 PR。')
+    else if (last?.kind === 'awaiting_confirmation') notes.push('等待确认。请在发起查询的窗口确认或拒绝。')
+    else notes.push('任务仍在运行。请返回当前任务，或稍后刷新查询记录。')
+  } else if (task.status === 'timeout') notes.push('任务已超时。请缩小问题范围或检查服务响应时间后重新查询。')
+  else if (task.status === 'interrupted') notes.push('执行已中断。请核对已保存的步骤，再决定是否重新查询。')
+  else if (task.status === 'cancelled') notes.push(last?.kind === 'declined'
+    ? '操作已拒绝。如需继续，请核对附件后重新发起。' : '任务已停止。需要继续时可重新查询。')
+  else if (failed) notes.push(guidance(task.detail) || '打开失败步骤查看原因，核对问题和附件后重新查询。')
+  else if (!hasFacts) notes.push('没有可核对的结果。请检查查询对象和工具返回内容。')
+  if (newer || task.events.some(e => e.kind === 'expired')) notes.push('数据可能已过期。请对照更新的查询或重新获取。')
+  if (evidence.overview?.incomplete || evidence.files?.incomplete || evidence.comments?.incomplete ||
+      task.events.some(e => e.kind === 'truncated')) notes.push('内容已截断。请打开来源查看完整内容。')
+  if (evidence.files && !evidence.files.data.length) notes.push('没有返回变更文件。请核对 PR 和文件范围。')
+  if (evidence.comments && !evidence.comments.data.length) notes.push('主讨论区没有评论。代码行评审不在本次查询范围内。')
+  if (evidence.overview && evidence.files && !evidence.files.incomplete &&
+      evidence.overview.data.changed_files !== evidence.files.data.length) notes.push('文件数与概况不一致。PR 可能已更新，请重新核对。')
+  return notes
+}
+
+// 结构化证据只展示对应类型的文本字段。来源定位到本地事件，绝不打开载荷中的地址。
+export function taskItems(task: Task): Fact[] {
+  const items: Fact[] = []
+  task.events.forEach(({ kind, payload: p }, step) => {
+    if (kind !== 'evidence' || !validRepository(task.repository) || p?.repository !== task.repository) return
+    const text = (value: unknown): value is string => typeof value === 'string' && !!value.trim()
+    function add(label: string, body: string) {
+      items.push({ label, text: body, section: 'trace', step })
+    }
+    switch (p.type) {
+      case 'diff':
+        if (text(p.path) && text(p.patch)) add('文件差异', p.path + '\n' + p.patch)
+        break
+      case 'failure':
+        if (text(p.job) && text(p.step) && text(p.reason)) add('失败步骤', p.job + ' / ' + p.step + '\n' + p.reason)
+        break
+      case 'dependency':
+        if (Array.isArray(p.path) && p.path.length && p.path.every(text)) add('依赖路径', p.path.join(' → '))
+        break
+      case 'comparison':
+        if (text(p.base) && text(p.head) && text(p.changes)) add('版本比较', p.base + ' → ' + p.head + '\n' + p.changes)
+        break
+      case 'citation':
+        if (text(p.path) && text(p.version) && text(p.excerpt)) add('文档引用', p.path + ' @ ' + p.version + '\n' + p.excerpt)
+        break
+      case 'receipt':
+        if (text(p.id) && text(p.status) && text(p.target)) add('投递回执', p.id + ' · ' + p.status + ' · ' + p.target)
+        break
+    }
+  })
+  if (['failed', 'timeout', 'interrupted'].includes(task.status)) {
+    const step = task.events.reduce((last, e, i) => e.kind !== 'error' ? i : last, -1)
+    const event = task.events[step]
+    if (event) items.push({ label: '最后执行步骤', text: eventLabel[event.kind] ?? event.kind, section: 'trace', step })
+  }
+  return items
+}

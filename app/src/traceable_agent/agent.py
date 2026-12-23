@@ -2,13 +2,15 @@
 
 import asyncio
 import json
+import re
 from collections.abc import Callable
 from time import monotonic
 
 from .history import History
+from .model_config import ModelConfig, ModelConfigError, resolve_model_config
 from .replies import NO_REPLY, visible_reply
-from .services import QueryError, call_tool, complete, connect
-from .validation import extract_pr, validate_call, validate_repository
+from .services import QueryError, call_tool, complete, connect, start_call
+from .validation import extract_pr, valid_call_id, validate_call, validate_repository
 
 TIME_LIMIT = 60
 TOOL_LIMIT = 2
@@ -25,30 +27,68 @@ INSTRUCTIONS = (
 )
 
 
+def time_limit(config: ModelConfig | None) -> int:
+    # 默认给单次模型请求 45 秒，另留 15 秒用于启动、工具和收尾。
+    return TIME_LIMIT + (max(0, config.timeout_seconds - 45) if config else 0)
+
+
 class Run:
     """按相邻事件的时间差记录步骤耗时，按提交时间计算任务总耗时。"""
 
     def __init__(
         self,
         history: History,
-        task_id: str,
+        repository: str,
+        question: str,
         started: float,
         progress: Progress | None = None,
+        config: ModelConfig | None = None,
+        thread_id: str | None = None,
+        parent_id: str | None = None,
+        prompt: str | None = None,
+        experiment: bool = False,
     ):
         self.history = history
-        self.task_id = task_id
         self.started = self.last = started
         self.progress = progress
+        # 在首次进度通知前固定整套环境配置。配置错误仍按原流程保留失败记录。
+        try:
+            self.config = config or resolve_model_config()
+        except ModelConfigError as error:
+            self.config = None
+            self.config_error = str(error)
+        self.limit = time_limit(self.config)
+        self.declined = False
+        self.execution = None
+        if self.config:
+            self.execution = {**self.config.metadata(), "calls": []}
+        self.task_id = history.start(
+            repository,
+            question,
+            secret=self.config.api_key if self.config else None,
+            execution=self.execution,
+            thread_id=thread_id,
+            parent_id=parent_id,
+            prompt=prompt,
+            experiment=experiment,
+        )
         if progress:
-            progress(task_id, "started")
+            progress(self.task_id, "started")
 
     def record(self, kind: str, payload: dict):
         now = monotonic()
-        if now - self.started >= TIME_LIMIT:
+        if now - self.started >= self.limit:
             raise TimeoutError
         elapsed = round((now - self.last) * 1000)
         # 事件入库后才通知界面。若其他连接已结束任务，停止处理迟到的结果。
-        if not self.history.event(self.task_id, kind, payload, elapsed):
+        execution = (
+            self.execution
+            if kind in ("model_request", "model_reply", "error")
+            else None
+        )
+        if not self.history.event(
+            self.task_id, kind, payload, elapsed, execution=execution
+        ):
             raise asyncio.CancelledError
         self.last = now
         if self.progress:
@@ -59,7 +99,9 @@ class Run:
         self.history.finish(self.task_id, status, detail, elapsed)
 
 
-def _validate_calls(calls, remaining: int, number: int, repository: str):
+def _validate_calls(
+    calls, remaining: int, number: int, repository: str, missing: set | None = None
+):
     # 先校验同一轮的全部调用，避免执行到一半才发现编号冲突或预算不足。
     if not isinstance(calls, list) or len(calls) > remaining:
         raise QueryError(f"已达到 {TOOL_LIMIT} 次工具执行上限，已拦截后续调用。")
@@ -68,59 +110,61 @@ def _validate_calls(calls, remaining: int, number: int, repository: str):
         if not isinstance(call, dict) or call.get("type") != "function":
             raise QueryError("模型未返回有效的函数调用。")
         identifier = call.get("id")
-        if not isinstance(identifier, str) or not identifier or identifier in batch:
+        if not valid_call_id(identifier) or identifier in batch:
             raise QueryError("每个函数调用必须有独立的 ID。")
         function = call.get("function")
         if not isinstance(function, dict):
             raise QueryError("缺少函数调用信息。")
         name = function.get("name")
+        raw = function.get("arguments")
+        # 仅允许补全空参数对象。已有编号冲突、额外字段和非法工具一律拒绝。
+        if (
+            missing is not None
+            and isinstance(raw, str)
+            and re.fullmatch(r"\s*\{\s*\}\s*", raw)
+        ):
+            missing.add(identifier)
+            raw = json.dumps({"pr_number": number})
         try:
-            arguments = validate_call(
-                name, function.get("arguments"), number, repository
-            )
+            arguments = validate_call(name, raw, number, repository)
         except ValueError as error:
             raise QueryError(str(error)) from error
         batch[identifier] = (name, arguments)
     return batch
 
 
-async def _query(run: Run, question: str) -> str:
+async def _query(run: Run, question: str, github_token: str | None, review=None) -> str:
     repository = run.history.repository_for(run.task_id)
     try:
         number = extract_pr(question, repository)
     except ValueError as error:
         raise QueryError(str(error)) from error
     run.record("validated", {"repository": repository, "pr_number": number})
+    if run.config is None:
+        raise QueryError(run.config_error)
+    run.config.validate_tools()
     messages = [
         {"role": "system", "content": INSTRUCTIONS},
         {"role": "user", "content": question},
     ]
-    async with connect() as (client, model, session, tools):
+    async with connect(run.config, github_token) as (client, session, tools):
         run.record("mcp_ready", {"tools": [tool["function"]["name"] for tool in tools]})
         remaining = TOOL_LIMIT
         while True:
-            request = {"model": model, "messages": messages.copy(), "tools": tools}
-            # 部分模型要求后续请求带回 reasoning_content。只在本次对话的内存中保留，
-            # 写入历史时从请求和回复中同时移除该字段。
-            run.record(
-                "model_request",
-                {
-                    **request,
-                    "messages": [
-                        {k: v for k, v in msg.items() if k != "reasoning_content"}
-                        for msg in messages
-                    ],
-                },
-            )
-            reply = await complete(client, request)
+            request = {
+                **run.config.parameters(),
+                "messages": run.config.fit_messages(messages.copy(), tools),
+                "tools": tools,
+            }
+            call = start_call(run.execution)
+            # History 在写入前过滤内部推理。工具回合需要的原文仅保留在内存。
+            run.record("model_request", request)
+            reply = await complete(client, request, call)
             if reply.get("content"):
                 reply["content"] = visible_reply(reply["content"])
-            run.record(
-                "model_reply",
-                {k: v for k, v in reply.items() if k != "reasoning_content"},
-            )
             calls = reply.get("tool_calls", [])
-            if not calls:
+            if calls == []:
+                run.record("model_reply", reply)
                 if remaining == TOOL_LIMIT:
                     raise QueryError(
                         "模型未调用工具。请询问 PR 概况、变更文件或主讨论区。"
@@ -129,10 +173,44 @@ async def _query(run: Run, question: str) -> str:
                 if not summary or summary == NO_REPLY:
                     raise QueryError("模型未返回查询说明。")
                 return summary
-            batch = _validate_calls(calls, remaining, number, repository)
+            # 参数是嵌套 JSON 字符串。整批校验通过前，不能把原文写入事件。
+            missing = set()
+            try:
+                batch = _validate_calls(
+                    calls, remaining, number, repository, missing if review else None
+                )
+            except QueryError:
+                run.record("model_reply", {"error": "invalid_tool_calls"})
+                raise
+            reply["tool_calls"] = [
+                {
+                    "id": identifier,
+                    "type": "function",
+                    "function": {
+                        "name": name,
+                        "arguments": (
+                            "{}"
+                            if identifier in missing
+                            else json.dumps({"pr_number": arguments["pr_number"]})
+                        ),
+                    },
+                }
+                for identifier, (name, arguments) in batch.items()
+            ]
+            run.record("model_reply", reply)
             messages.append(reply)
             # 执行次数按工具调用累计。同一条回复中的多个调用各占一次，按 ID 匹配结果。
-            for identifier, (name, arguments) in batch.items():
+            for index, (identifier, (name, arguments)) in enumerate(batch.items()):
+                if review and not await review(
+                    run, name, number, identifier in missing
+                ):
+                    run.declined = True
+                    return "已拒绝本次工具操作，未执行该步骤。"
+                if identifier in missing:
+                    # 原始回复记录保留空对象。仅在确认后补全后续请求的上下文。
+                    reply["tool_calls"][index]["function"]["arguments"] = json.dumps(
+                        {"pr_number": number}
+                    )
                 remaining -= 1
                 run.record("tool_request", {"name": name, "arguments": arguments})
                 result = await call_tool(session, name, arguments)
@@ -150,7 +228,7 @@ def _failure(error: Exception) -> str:
     # AnyIO 可能将 MCP 会话内的异常逐层包装。只有 QueryError 的原文可直接展示。
     if isinstance(error, ExceptionGroup):
         return _failure(error.exceptions[0])
-    if isinstance(error, QueryError):
+    if isinstance(error, (QueryError, ModelConfigError)):
         return str(error)
     return f"查询失败（{type(error).__name__}），请检查模型配置和 MCP 服务。"
 
@@ -162,29 +240,46 @@ async def run_query(
     *,
     started: float | None = None,
     progress: Progress | None = None,
+    config: ModelConfig | None = None,
+    github_token: str | None = None,
+    thread_id: str | None = None,
+    parent_id: str | None = None,
+    prompt: str | None = None,
+    experiment: bool = False,
+    review=None,
 ) -> dict:
     """执行一次查询。调用方可传入提交时的单调时钟读数，将进程启动计入预算。"""
     if started is None:
         started = monotonic()
     # 在请求模型前绑定仓库，模型只能选择工具并提供编号。
     repository = validate_repository(repository)
-    task_id = history.start(repository, question)
-    run = Run(history, task_id, started, progress)
-    worker = asyncio.create_task(_query(run, question))
+    run = Run(
+        history,
+        repository,
+        question,
+        started,
+        progress,
+        config,
+        thread_id,
+        parent_id,
+        prompt=prompt,
+        experiment=experiment,
+    )
+    worker = asyncio.create_task(_query(run, question, github_token, review))
     try:
-        remaining = TIME_LIMIT - (monotonic() - started)
+        remaining = run.limit - (monotonic() - started)
         # wait 超时时保留工作任务的控制权，先写入终态再取消，防止迟到结果覆盖超时。
         done, _ = await asyncio.wait({worker}, timeout=max(0, remaining))
-        if not done or monotonic() - started >= TIME_LIMIT:
+        if not done or monotonic() - started >= run.limit:
             raise TimeoutError
         if error := worker.exception():
             detail = _failure(error)
             run.record("error", {"message": detail})
             run.finish("failed", detail)
         else:
-            run.finish("succeeded", worker.result())
+            run.finish("cancelled" if run.declined else "succeeded", worker.result())
     except TimeoutError:
-        run.finish("timeout", f"任务超过 {TIME_LIMIT} 秒。")
+        run.finish("timeout", f"任务超过 {run.limit} 秒。")
     except asyncio.CancelledError:
         run.finish("cancelled", "任务已取消。")
         raise
@@ -192,4 +287,4 @@ async def run_query(
         # 等待 MCP 通道完成清理，避免桌面进程退出后仍有工具进程运行。
         worker.cancel()
         await asyncio.gather(worker, return_exceptions=True)
-    return history.get(task_id)
+    return history.get(run.task_id)

@@ -22,7 +22,7 @@ os.environ["LLM_API_KEY"] = "test-secret"
 if sys.argv[2] == "query":
     from traceable_agent import agent
 
-    async def offline_query(run, question):
+    async def offline_query(run, question, github_token, review=None):
         run.record("validated", {"pr_number": 42})
         if question == "wait":
             await asyncio.Event().wait()
@@ -87,6 +87,17 @@ def test_desktop_query_progress_and_history(tmp_path):
     assert exchange(db, {"action": "show", "id": task["id"]}) == [result]
     del task["events"]
     assert exchange(db, {"action": "history"}) == [{"type": "result", "data": [task]}]
+
+
+def test_live_steps_match_saved_events(tmp_path):
+    *progress, result = exchange(tmp_path / "steps.db", {**QUERY, "interactive": True})
+    assert progress[0]["kind"] == "started"
+    assert progress[0]["budget"]["step"] == 0
+    events = result["data"]["events"]
+    assert len(events) == 2
+    for index, (live, saved) in enumerate(zip(progress[1:], events, strict=True), 1):
+        assert live["kind"] == saved["kind"]
+        assert live["budget"]["step"] == index
 
 
 @pytest.mark.parametrize(

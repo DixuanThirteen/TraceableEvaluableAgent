@@ -29,7 +29,11 @@ export function useQueryHistory() {
     try {
       if (taskId) {
         const task = await invoke<Task>('query_detail', { id: taskId })
-        if (request === version) selected.value = task
+        if (request !== version) return
+        selected.value = task
+        // 刷新详情后，返回列表时沿用最新摘要，不保留整份执行记录。
+        const { events: _events, ...summary } = task
+        records.value = records.value.map(record => record.id === task.id ? summary : record)
       } else {
         const rows = await invoke<TaskSummary[]>('query_history')
         if (request === version) records.value = rows

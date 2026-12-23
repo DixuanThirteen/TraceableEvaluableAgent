@@ -1,9 +1,203 @@
 import { beforeEach, expect, it, vi } from 'vitest'
 import { useChats } from '../src/useChats'
+import { useModelSettings } from '../src/useModelSettings'
+import { defaultCapabilities } from '../src/thinking'
 
 const invoke = vi.hoisted(() => vi.fn())
 vi.mock('@tauri-apps/api/core', () => ({ invoke, Channel: class {} }))
 beforeEach(() => invoke.mockReset())
+
+it('clears only removed conversations after local data cleanup', async () => {
+  const chat = useChats()
+  invoke.mockResolvedValueOnce([{ prompt: 'question', answer: 'done' }])
+  await chat.open('deleted')
+  chat.draft = 'stale'
+  chat.positions.set('deleted', 10)
+  chat.drafts.set('kept', { text: 'saved', pr: null, target: null })
+  chat.forget(['deleted'])
+  expect(chat.id).toBe('')
+  expect(chat.turns).toEqual([])
+  expect(chat.draft).toBe('')
+  expect(chat.positions.has('deleted')).toBe(false)
+  expect(chat.drafts.get('kept')?.text).toBe('saved')
+})
+
+it.each([false, true])('refreshes a stale selection without resending or losing input (PR %s)', async pr => {
+  const settings = useModelSettings()
+  const initial = { source: 'profile', selectedId: 'one', revision: 'before', profiles: [
+    { id: 'one', model: 'mock', thinking: 'high' },
+  ] }
+  invoke.mockResolvedValueOnce(initial)
+  await settings.load()
+  const chat = useChats(settings)
+  chat.draft = '留在本地'
+  const attachment = pr ? { repository: 'test/repo', number: 42 } : null
+  chat.attachment = attachment
+  invoke.mockClear().mockRejectedValueOnce('MODEL_CHANGED').mockResolvedValueOnce({ ...initial, revision: 'after' })
+  await chat.send()
+  expect(invoke.mock.calls.map(([cmd]) => cmd)).toEqual([pr ? 'query_pr' : 'ask_llm', 'get_model_settings'])
+  expect(invoke.mock.calls[0][1].modelRevision).toBe('before')
+  expect(settings.data?.revision).toBe('after')
+  expect(chat.draft).toBe('留在本地')
+  expect(chat.attachment).toEqual(attachment)
+  expect(chat.error).toContain('未发送')
+  expect(chat.turns).toHaveLength(0)
+})
+
+it.each([false, true])('keeps retry across an unchanged settings reload only (PR %s)', async pr => {
+  const settings = useModelSettings()
+  const load = async (revision: string) => {
+    invoke.mockResolvedValueOnce({ source: 'profile', selectedId: 'one', revision, profiles: [
+      { id: 'one', model: 'mock', thinking: 'high' },
+    ] })
+    await settings.load()
+  }
+  await load('before')
+  const chat = useChats(settings)
+  chat.draft = '原问题'
+  const detail = '请切到跟随模型默认'
+  if (pr) {
+    chat.attachment = { repository: 'test/repo', number: 42 }
+    invoke.mockResolvedValueOnce({ detail, status: 'failed' }).mockResolvedValueOnce([])
+  } else invoke.mockRejectedValueOnce(detail)
+  await chat.send()
+  await load('before')
+  expect(chat.retryable).toBe(true)
+  expect(chat.canUseDefault).toBe(true)
+  await load('after')
+  expect(chat.retryable).toBe(false)
+  expect(chat.draft).toBe('原问题')
+})
+
+async function modelChat(tools: 'supported' | 'defaultOnly' | 'unsupported') {
+  const settings = useModelSettings()
+  invoke.mockResolvedValueOnce({
+    source: 'profile', selectedId: 'test', profiles: [{
+      id: 'test', model: 'deepseek-flash', thinking: 'high',
+      capabilities: { ...defaultCapabilities('deepseek-flash'), tools },
+    }],
+  })
+  await settings.load()
+  invoke.mockClear()
+  return useChats(settings)
+}
+
+it('blocks a conflicting tool request before invoking the desktop and lets the user choose the default', async () => {
+  const chat = await modelChat('defaultOnly')
+  chat.attachment = { repository: 'demo/repo', number: 4 }
+  chat.draft = '查询'
+  expect(chat.preflight).toContain('跟随模型默认')
+  await chat.send()
+  expect(invoke).not.toHaveBeenCalled()
+  await chat.useDefault()
+  expect(chat.preflight).toBe('')
+  expect(invoke).not.toHaveBeenCalled()
+  invoke.mockResolvedValueOnce({ detail: '完成', status: 'succeeded' }).mockResolvedValueOnce([])
+  await chat.send()
+  expect(invoke).toHaveBeenCalledWith('query_pr', expect.objectContaining({ thinking: 'default' }))
+})
+
+it('explains which sampling parameter to clear before switching to default for PRs', async () => {
+  const settings = useModelSettings()
+  const model = 'deepseek-flash'
+  const load = async (temperature?: number) => {
+    invoke.mockResolvedValueOnce({ source: 'profile', selectedId: 'one', revision: String(temperature), profiles: [
+      { id: 'one', model, thinking: 'off', generation: { temperature },
+        capabilities: { ...defaultCapabilities(model), tools: 'defaultOnly' } },
+    ] })
+    await settings.load()
+  }
+  await load(0.5)
+  const chat = useChats(settings)
+  expect(chat.preflight).toBe('')
+  chat.attachment = { repository: 'demo/repo', number: 4 }
+  expect(chat.preflight).toContain('清空温度')
+  expect(chat.canUseDefault).toBe(false)
+  await load()
+  expect(chat.canUseDefault).toBe(true)
+  await chat.useDefault()
+  expect(chat.preflight).toBe('')
+})
+
+it('requires a different model for PRs when tools are disabled', async () => {
+  const chat = await modelChat('unsupported')
+  chat.attachment = { repository: 'demo/repo', number: 4 }
+  chat.draft = '查询'
+  expect(chat.canUseDefault).toBe(false)
+  expect(chat.preflight).toContain('不支持工具')
+  await chat.send()
+  expect(invoke).not.toHaveBeenCalled()
+  chat.attachment = null
+  expect(chat.preflight).toBe('')
+})
+
+it.each([false, true])('retries only at user request and preserves the original draft and attachment (PR %s)', async pr => {
+  const chat = await modelChat('supported')
+  const attachment = pr ? { repository: 'demo/repo', number: 4 } : null
+  chat.attachment = attachment
+  chat.draft = '一个问题'
+  chat.thinking = 'off'
+  const detail = 'HTTP 400。请切到「跟随模型默认」后重试。'
+  if (pr) invoke.mockResolvedValueOnce({ detail, status: 'failed' }).mockResolvedValueOnce([])
+  else invoke.mockRejectedValueOnce(detail)
+  await chat.send()
+  expect(chat.draft).toBe('一个问题')
+  expect(chat.attachment).toEqual(attachment)
+  expect(chat.retryable).toBe(true)
+  expect(invoke.mock.calls[0][1].thinking).toBe('off')
+  const execution = { model: 'deepseek-flash', thinking: 'default', calls: [] }
+  invoke.mockResolvedValueOnce({ answer: '完成', detail: '完成', status: 'succeeded', execution }).mockResolvedValueOnce([])
+  await chat.useDefault()
+  expect(invoke).toHaveBeenCalledWith(pr ? 'query_pr' : 'ask_llm', expect.objectContaining({ thinking: 'default' }))
+  const turn = chat.turns.at(-1)!
+  expect(turn.task?.execution ?? turn.execution).toEqual(execution)
+  expect(chat.retryable).toBe(false)
+  expect(chat.draft).toBe('')
+})
+
+it.each(['draft', 'attachment', 'thinking'])('invalidates the retry action after changing %s', async change => {
+  const chat = await modelChat('supported')
+  chat.draft = '原问题'
+  chat.attachment = { repository: 'demo/repo', number: 4 }
+  invoke.mockResolvedValueOnce({ detail: '请切到跟随模型默认', status: 'failed' }).mockResolvedValueOnce([])
+  await chat.send()
+  expect(chat.retryable).toBe(true)
+  if (change === 'draft') chat.draft = '改写问题'
+  if (change === 'attachment') chat.attachment.number = 5
+  if (change === 'thinking') chat.thinking = 'low'
+  expect(chat.retryable).toBe(false)
+  invoke.mockClear()
+  await chat.useDefault()
+  expect(invoke).not.toHaveBeenCalled()
+})
+
+it.each([true, false])('does not offer to resend to a different service (switch in flight %s)', async inFlight => {
+  const settings = useModelSettings()
+  const chat = useChats(settings)
+  async function selectModel(id: string) {
+    invoke.mockResolvedValueOnce({
+      source: 'profile', selectedId: id, profiles: [{ id, model: id, thinking: 'high' }],
+    })
+    await settings.load()
+  }
+  await selectModel('first')
+  chat.draft = '原问题'
+  const reply = Promise.withResolvers()
+  invoke.mockReturnValueOnce(reply.promise)
+  const pending = chat.send()
+  if (inFlight) await selectModel('second')
+  reply.reject('请切到跟随模型默认')
+  await pending
+  if (!inFlight) {
+    expect(chat.retryable).toBe(true)
+    await selectModel('second')
+  }
+  expect(chat.retryable).toBe(false)
+  expect(chat.draft).toBe('原问题')
+  invoke.mockClear()
+  await chat.useDefault()
+  expect(invoke).not.toHaveBeenCalled()
+})
 
 it('sends a PR once and continues the same conversation without repeating the attachment', async () => {
   const chat = useChats()
@@ -46,6 +240,54 @@ it('discards a late response from a previous conversation', async () => {
   await pending
   expect(chat.id).toBe('b')
   expect(chat.turns[0].prompt).toBe('b')
+})
+
+it('captures the selected effort at submission and keeps later changes scoped to one chat', async () => {
+  const chat = useChats()
+  chat.draft = '第一次提问'
+  chat.thinking = 'low'
+  const first = Promise.withResolvers()
+  invoke.mockReturnValueOnce(first.promise).mockResolvedValueOnce([])
+  const pending = chat.send()
+  chat.thinking = 'high'
+  first.resolve({ answer: '完成' })
+  await pending
+  const threadId = chat.id
+  expect(invoke).toHaveBeenCalledWith('ask_llm', { threadId, prompt: '第一次提问', thinking: 'low' })
+  expect(chat.thinking).toBe('high')
+  chat.attachment = { repository: 'demo/repo', number: 4 }
+  chat.draft = '改了什么？'
+  invoke.mockResolvedValueOnce({ id: 'task', detail: '回复' }).mockResolvedValueOnce([])
+  await chat.send()
+  expect(invoke).toHaveBeenCalledWith('query_pr', expect.objectContaining({ threadId, thinking: 'high' }))
+
+  await chat.open()
+  expect(chat.thinking).toBeUndefined()
+  chat.thinking = 'medium'
+  invoke.mockResolvedValueOnce([])
+  await chat.open(threadId)
+  expect(chat.thinking).toBe('high')
+  await chat.open()
+  expect(chat.thinking).toBeUndefined()
+  chat.resetThinking()
+  invoke.mockResolvedValueOnce([])
+  await chat.open(threadId)
+  expect(chat.thinking).toBeUndefined()
+})
+
+it('allows the model default to override a saved effort and preserves it on retry', async () => {
+  const chat = useChats()
+  chat.thinking = 'default'
+  chat.draft = '测试'
+  invoke.mockRejectedValueOnce('offline')
+  await chat.send()
+  expect(chat.draft).toBe('测试')
+  expect(chat.thinking).toBe('default')
+  expect(invoke.mock.calls[0][1].thinking).toBe('default')
+  chat.thinking = undefined
+  invoke.mockResolvedValueOnce({ answer: '好' }).mockResolvedValueOnce([])
+  await chat.send()
+  expect(invoke.mock.calls[1][1].thinking).toBeUndefined()
 })
 
 it('guards against duplicate sends and keeps the draft for retry', async () => {

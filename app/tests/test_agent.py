@@ -3,12 +3,14 @@
 import asyncio
 import json
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from unittest.mock import AsyncMock
 
 import pytest
 
 from traceable_agent import agent
 from traceable_agent.history import History
+from traceable_agent.model_config import resolve_model_config
 from traceable_agent.validation import TOOL_RESULTS
 
 REPO = "owner/repo"
@@ -41,11 +43,13 @@ def call(number=42, name="list_pr_files"):
 def services(monkeypatch):
     """分别记录模型请求和实际工具调用，便于确认违规请求在执行前已被拦截。"""
 
+    monkeypatch.setenv("LLM_API_KEY", "test-credential")
+    monkeypatch.setenv("LLM_BASE_URL", "https://mock.test")
+    monkeypatch.setenv("LLM_MODEL", "mock-model")
+
     @asynccontextmanager
-    async def connect():
-        yield None, "mock-model", None, [
-            {"function": {"name": name}} for name in TOOL_RESULTS
-        ]
+    async def connect(config, github_token):
+        yield None, None, [{"function": {"name": name}} for name in TOOL_RESULTS]
 
     complete = AsyncMock()
     files = AsyncMock(return_value={"files": []})
@@ -82,6 +86,32 @@ def test_invalid_model_reply_does_not_reach_mcp(history, services, reply):
     task = asyncio.run(agent.run_query(history, REPO, QUESTION))
     assert task["status"] == "failed"
     assert [e["kind"] for e in task["events"]][-2:] == ["model_reply", "error"]
+    files.assert_not_awaited()
+
+
+@pytest.mark.parametrize("identifier", [7, "   "])
+def test_invalid_identifier_stops_before_tool_execution(history, services, identifier):
+    complete, files = services
+    reply = call()
+    reply["tool_calls"][0]["id"] = identifier
+    complete.return_value = reply
+    task = asyncio.run(agent.run_query(history, REPO, QUESTION))
+    assert task["status"] == "failed"
+    files.assert_not_awaited()
+
+
+def test_rejected_arguments_never_enter_sqlite(history, services, tmp_path):
+    complete, files = services
+    reply = call()
+    reply["tool_calls"][0]["function"]["arguments"] = json.dumps(
+        {"pr_number": 42, "reasoning_content": "private-test-marker"}
+    )
+    complete.return_value = reply
+    task = asyncio.run(agent.run_query(history, REPO, QUESTION))
+    assert task["status"] == "failed"
+    assert task["events"][-2]["kind"] == "model_reply"
+    assert "private-test-marker" not in str(task)
+    assert b"private-test-marker" not in (tmp_path / "test.db").read_bytes()
     files.assert_not_awaited()
 
 
@@ -173,6 +203,33 @@ def test_configuration_error_is_actionable(history, monkeypatch):
     assert task["status"] == "failed" and "LLM_API_KEY" in task["detail"]
 
 
+def test_switching_at_submission_only_affects_next_task(history, services, monkeypatch):
+    complete, _ = services
+    complete.side_effect = [
+        call(),
+        {"content": "first test-credential"},
+        call(),
+        {"content": "second new-credential"},
+    ]
+
+    def on_progress(_, kind):
+        if kind == "started":
+            monkeypatch.setenv("LLM_MODEL", "new-model")
+            monkeypatch.setenv("LLM_BASE_URL", "https://new.test")
+            monkeypatch.setenv("LLM_API_KEY", "new-credential")
+
+    first = asyncio.run(agent.run_query(history, REPO, QUESTION, progress=on_progress))
+    second = asyncio.run(agent.run_query(history, REPO, QUESTION))
+    assert first["detail"] == "first [REDACTED]"
+    assert second["detail"] == "second [REDACTED]"
+    assert [c.args[1]["model"] for c in complete.await_args_list] == [
+        "mock-model",
+        "mock-model",
+        "new-model",
+        "new-model",
+    ]
+
+
 def two_calls(number=42):
     reply = call(name="get_pr_overview")
     second = call(number, "list_pr_comments")["tool_calls"][0]
@@ -201,6 +258,60 @@ def test_combined_tool_selection_records_both_results(history, services):
         "comments",
     ]
     assert [e["kind"] for e in task["events"]].count("tool_result") == 2
+    assert (
+        task["execution"]["calls"]
+        == [
+            {
+                "model": "mock-model",
+                "promptTokens": None,
+                "completionTokens": None,
+                "totalTokens": None,
+            }
+        ]
+        * 2
+    )
+
+
+@pytest.mark.parametrize("mode", ["defaultOnly", "unsupported"])
+def test_tool_conflict_rejected_before_calling_model(history, services, mode):
+    complete, tool = services
+    base = resolve_model_config()
+    config = replace(
+        base, thinking="high", capabilities=replace(base.capabilities, tools=mode)
+    )
+    task = asyncio.run(agent.run_query(history, REPO, QUESTION, config=config))
+    assert task["status"] == "failed" and "工具调用" in task["detail"]
+    assert task["execution"]["calls"] == []
+    complete.assert_not_awaited()
+    tool.assert_not_awaited()
+
+
+def test_context_limit_rechecked_for_tool_followup(history, services):
+    complete, tool = services
+    complete.return_value = call()
+    tool.return_value = {"files": ["x" * 6000]}
+    config = replace(resolve_model_config(), context_length=4096, max_tokens=512)
+    task = asyncio.run(agent.run_query(history, REPO, QUESTION, config=config))
+    assert task["status"] == "failed" and "上下文" in task["detail"]
+    assert task["execution"]["contextLength"] == 4096
+    assert len(task["execution"]["calls"]) == 1
+    tool.assert_awaited_once()
+    complete.assert_awaited_once()
+
+
+def test_extended_request_timeout_applies_to_task_budget(
+    history, services, monkeypatch
+):
+    complete, tool = services
+    monkeypatch.setattr(agent, "monotonic", lambda: 163)
+    complete.side_effect = [call(), {"content": "ok"}]
+    config = replace(resolve_model_config(), timeout_seconds=80)
+    task = asyncio.run(
+        agent.run_query(history, REPO, QUESTION, config=config, started=100)
+    )
+    assert task["status"] == "succeeded"
+    assert task["execution"]["timeoutSeconds"] == 80
+    tool.assert_awaited_once()
 
 
 def test_invalid_second_call_prevents_entire_batch(history, services):
