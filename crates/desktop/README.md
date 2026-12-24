@@ -1,6 +1,6 @@
 # Tauri 桌面端
 
-开发启动方法见[根目录 README](../../README.md#启动桌面开发版)。安装版由 [Windows 构建脚本](../../scripts/README.md) 使用 [安装配置](tauri.installer.conf.json) 构建。资源映射只在打包时合入，首次开发或测试无需提前生成安装资源。
+开发启动方法见[使用指南](../../docs/使用指南.md#启动桌面开发版)。安装版由 [Windows 构建脚本](../../scripts/README.md) 使用 [安装配置](tauri.installer.conf.json) 构建。资源映射只在打包时合入，首次开发或测试无需提前生成安装资源。
 
 - `main.rs` 注册问答、会话列表、会话详情、内置工具清单、PR 选择与查询、逐项审批、取消、查询历史和打开来源等命令。打开来源时会重新校验仓库与编号，构造 GitHub PR 页面地址。查看评论原文时只允许附加由正整数 ID 构造的评论锚点。
 - `bridge.rs` 在开发版使用 `app/.venv` 的 Python。安装版从资源目录启动 `runtime/agent/traceable-agent.exe`，普通聊天加 `chat` 参数，其他请求无参数。壳将 `runtime/traceable-mcp-server.exe` 的绝对路径和用户数据目录分别通过 `TRACEABLE_MCP_SERVER` 与 `TRACEABLE_AGENT_DATA_DIR` 传给 Agent。每个请求使用单独的子进程，通过标准输入输出交换 JSON。查询进度经 Tauri Channel 传给 Vue，最终结果直接返回。查询时只允许一个活动任务，历史读取独立执行。

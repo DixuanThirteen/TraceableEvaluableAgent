@@ -4,7 +4,7 @@ Windows 下双击 `start-desktop.cmd` 启动 Tauri 开发版，或在项目根�
 
 [verify_a2.py](verify_a2.py) 使用临时数据库核验普通问答和公开 PR 查询。仅显式传入 `--live` 才会发出真实请求，可能产生费用。命令及核验结果见[思考方式与生成参数验收](../docs/development/思考方式与生成参数验收.md)。
 
-依赖安装与配置见[启动桌面开发版](../README.md#启动桌面开发版)。开发服务器仅监听本机地址。启动失败时窗口会保留错误输出。
+依赖安装与配置见[启动桌面开发版](../docs/使用指南.md#启动桌面开发版)。开发服务器仅监听本机地址。启动失败时窗口会保留错误输出。
 
 ## 构建 Windows x64 安装包
 
@@ -15,7 +15,7 @@ npm.cmd --prefix web ci
 .\scripts\build-windows.cmd
 ```
 
-安装程序生成在 `target/release/bundle/nsis/`。运行方法见 [Windows 安装与升级](../README.md#windows-安装与升级)。请分发该目录里的安装程序，桌面主程序单独复制会缺少运行资源。
+安装程序生成在 `target/release/bundle/nsis/`。运行方法见 [Windows 安装与升级](../docs/使用指南.md#windows-安装与升级)。请分发该目录里的安装程序，桌面主程序单独复制会缺少运行资源。
 
 脚本在 `target/packaging/venv` 创建独立环境，按 `app/uv.lock` 的运行依赖和 `packaging` 组构建 Agent。PyInstaller 以目录模式保留管道通信，入口为 [desktop_entry.py](desktop_entry.py)。再编译发行版 MCP，通过 [Tauri 安装配置](../crates/desktop/tauri.installer.conf.json) 仅映射这两项资源。前端由 Tauri 构建并嵌入主程序。开发目录、模型配置和本地历史无需复制。
 
@@ -44,7 +44,7 @@ try {
 
 ## 复测安装后的程序
 
-测试从源码仓库运行，需要[开发环境](../README.md#在-windows-上运行开发版)和已构建的前端。将下方第一行替换为实际安装目录。两项测试使用临时数据库和本机模拟模型，不会发送在线请求。结束后可关闭该 PowerShell 窗口。
+测试从源码仓库运行，需要[开发环境](../docs/使用指南.md#在-windows-上运行开发版)和已构建的前端。将下方第一行替换为实际安装目录。两项测试使用临时数据库和本机模拟模型，不会发送在线请求。结束后可关闭该 PowerShell 窗口。
 
 ```powershell
 $env:TRACEABLE_TEST_RESOURCE_DIR = Join-Path $env:LOCALAPPDATA 'TraceableEvaluableAgent'

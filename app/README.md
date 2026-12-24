@@ -1,6 +1,6 @@
 # Python 应用与 Agent
 
-安装、配置、启动和检查命令见[根目录 README](../README.md)。命令行与桌面查询共用 `agent.run_query`，普通问答通过 `llm_chat.py` 读取当前会话的上下文。`chat_turns` 按会话保存问答，带 PR 的消息通过任务 ID 关联执行记录。
+安装、配置、启动和检查命令见[使用指南](../docs/使用指南.md)。命令行与桌面查询共用 `agent.run_query`，普通问答通过 `llm_chat.py` 读取当前会话的上下文。`chat_turns` 按会话保存问答，带 PR 的消息通过任务 ID 关联执行记录。
 
 | 模块 | 职责 |
 | --- | --- |

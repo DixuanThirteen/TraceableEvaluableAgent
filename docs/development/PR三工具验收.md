@@ -4,7 +4,7 @@
 
 ## 真实查询
 
-下表使用本机配置的模型和 GitHub 公开接口。任务 ID 对应本机 `data/local/history.sqlite3`，数据库未纳入 Git。可按 [README](../../README.md#查看历史) 的方法读取原始事件。GitHub 当前状态可能随时间变化。
+下表使用本机配置的模型和 GitHub 公开接口。任务 ID 对应本机 `data/local/history.sqlite3`，数据库未纳入 Git。可按 [使用指南](../使用指南.md#查看历史) 的方法读取原始事件。GitHub 当前状态可能随时间变化。
 
 | 公开 PR 与问题 | 观察到的结果 | 本机任务 ID |
 | --- | --- | --- |
