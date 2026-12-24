@@ -72,6 +72,27 @@ it('keeps startup out of numbered steps and accepts only one decision per ticket
   await pending
 })
 
+it('keeps preview and approval controls out of previous steps and blocks expired approval', async () => {
+  const state = useQueries()
+  const task = Promise.withResolvers()
+  invoke.mockReturnValueOnce(task.promise).mockResolvedValue(undefined)
+  state.full.value = true
+  const pending = state.submit('thread', attachment, '申请写入')
+  const { onProgress, full } = invoke.mock.calls[0][1]
+  expect(full).toBe(true)
+  const write = { reason: '模拟写入', target: 'demo/repo#7', content: '仅本次', impact: '测试' }
+  const budget = { step: 1, remaining: 2, limit: 2, milliseconds: 0, tool: 'test', ticket: 21, write }
+  onProgress.onmessage({ task_id: 'a', kind: 'awaiting_confirmation', budget })
+  expect(state.progress.value?.budget?.write).toEqual(write)
+  expect(state.steps.value[0]?.budget?.write).toBeUndefined()
+  expect(state.steps.value[0]?.budget?.ticket).toBeNull()
+  await state.decide(true)
+  expect(invoke).toHaveBeenCalledTimes(1)
+  task.resolve({ status: 'timeout' })
+  await pending
+  expect(state.progress.value).toBeNull()
+})
+
 it('never applies stale cancellation errors or progress to a later chat query', async () => {
   const state = useQueries()
   const first = Promise.withResolvers()

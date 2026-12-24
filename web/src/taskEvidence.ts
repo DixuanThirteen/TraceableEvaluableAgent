@@ -1,4 +1,4 @@
-import { eventLabel, type Task, type evidenceFor, validRepository } from './query'
+import { eventLabel, type Task, type evidenceFor, sameRepository, validRepository } from './query'
 
 type Evidence = ReturnType<typeof evidenceFor>
 export type Section = 'overview' | 'files' | 'comments' | 'trace'
@@ -24,6 +24,7 @@ export function factsFor(task: Task, evidence: Evidence): Fact[] {
 }
 
 export function guidance(reason: string) {
+  if (/输出达到上限/.test(reason)) return '模型回答已截断。请增大最大输出量或缩小问题范围。'
   if (/限流|额度|429|rate limit/i.test(reason)) return '请求受限。查看服务额度或重置时间，到期后重试。'
   if (/权限|令牌|凭据|认证|鉴权|无权|401|403|仅允许读取公开仓库/i.test(reason)) return '访问受限。请核对仓库可见性及设置中的服务凭据。'
   if (/过期|已失效|已更新|已变化|不再存在/.test(reason)) return '数据可能已过期。请刷新对象并重新查询。'
@@ -62,7 +63,7 @@ export function checksFor(task: Task, evidence: Evidence, hasFacts: boolean, new
 export function taskItems(task: Task): Fact[] {
   const items: Fact[] = []
   task.events.forEach(({ kind, payload: p }, step) => {
-    if (kind !== 'evidence' || !validRepository(task.repository) || p?.repository !== task.repository) return
+    if (kind !== 'evidence' || !validRepository(task.repository) || !sameRepository(p?.repository, task.repository)) return
     const text = (value: unknown): value is string => typeof value === 'string' && !!value.trim()
     function add(label: string, body: string) {
       items.push({ label, text: body, section: 'trace', step })
@@ -84,7 +85,11 @@ export function taskItems(task: Task): Fact[] {
         if (text(p.path) && text(p.version) && text(p.excerpt)) add('文档引用', p.path + ' @ ' + p.version + '\n' + p.excerpt)
         break
       case 'receipt':
-        if (text(p.id) && text(p.status) && text(p.target)) add('投递回执', p.id + ' · ' + p.status + ' · ' + p.target)
+        if (text(p.id) && text(p.status) && text(p.target)) {
+          const sent = task.events.find(e => e.kind === 'write_dispatched' && e.payload?.id === p.id)
+          if (sent && (sent.payload.name !== p.name || sent.payload.target !== p.target)) break
+          add('投递回执', p.id + ' · ' + p.status + ' · ' + p.target)
+        }
         break
     }
   })

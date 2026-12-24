@@ -43,7 +43,7 @@ const total = computed(() => {
           <thead><tr><th>调用模型</th><th>输入</th><th>输出</th><th>合计</th></tr></thead>
           <tbody>
             <tr v-for="(call, index) in execution.calls" :key="index">
-              <td>{{ index + 1 }} · {{ call.model }}</td>
+              <td>{{ index + 1 }} · {{ call.model }}<span v-if="call.finishReason === 'length'"> · 已截断</span></td>
               <td>{{ call.promptTokens ?? '未知' }}</td>
               <td>{{ call.completionTokens ?? '未知' }}</td>
               <td>{{ call.totalTokens ?? '未知' }}</td>

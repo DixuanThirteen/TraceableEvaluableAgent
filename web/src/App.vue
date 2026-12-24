@@ -5,7 +5,8 @@ import { GitPullRequest, PanelLeft, Plus, Settings, X } from '@lucide/vue'
 import { effectiveTheme } from './appearance'
 import ChatView from './components/ChatView.vue'
 import ModelSettingsDialog from './components/ModelSettingsDialog.vue'
-import PrToolCatalog from './components/PrToolCatalog.vue'
+import ToolCatalog from './components/ToolCatalog.vue'
+import WriteApproval from './components/WriteApproval.vue'
 import ThreadList from './components/ThreadList.vue'
 import { useChats } from './useChats'
 import { useModelSettings } from './useModelSettings'
@@ -162,7 +163,7 @@ function taskShortcut(event: KeyboardEvent) {
           aria-label="切换侧栏" aria-controls="sidebar" :aria-expanded="!collapsed" @click="toggleSidebar"><PanelLeft :size="17" /></button>
         <div v-if="!nativeToggle" class="divider"></div>
         <h1>{{ visibleTitle }}</h1>
-        <PrToolCatalog />
+        <ToolCatalog v-model:full="chats.full" :busy="chats.busy" />
       </header>
       <ChatView v-if="viewing" :chat="historyView" read-only :default-thinking="models.defaultThinking"
         :capabilities="models.capabilities" :generation="models.generation">
@@ -187,6 +188,8 @@ function taskShortcut(event: KeyboardEvent) {
         </template>
       </ChatView>
     </main>
+    <WriteApproval v-if="chats.running && chats.progress?.budget?.write"
+      :key="chats.progress.budget.ticket ?? ''" :chat="chats" :preview="chats.progress.budget.write" />
     <ModelSettingsDialog v-if="showSettings" :settings="models" :active-task="chats.busy || historyView.busy"
       @data-changed="dataChanged" @close="closeSettings" />
   </div>

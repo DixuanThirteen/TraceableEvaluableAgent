@@ -9,6 +9,7 @@ export interface Execution extends Generation {
     promptTokens: number | null
     completionTokens: number | null
     totalTokens: number | null
+    finishReason?: 'length'
   }[]
 }
 
@@ -48,6 +49,7 @@ export interface Progress {
     milliseconds: number
     tool: string | null
     ticket: number | null
+    write?: { reason: string; target: string; content: string; impact: string }
   }
 }
 
@@ -107,6 +109,14 @@ export const statusLabel: Record<TaskSummary['status'], string> = {
   timeout: '已超时', cancelled: '已取消', interrupted: '已中断',
 }
 
+export function isResult(event: QueryEvent, task: TaskSummary) {
+  if (event.kind !== 'evidence') return event.kind === 'tool_result'
+  const receipt = event.payload
+  if (receipt?.type !== 'receipt') return true
+  return !task.needs_receipt && sameRepository(receipt.repository, task.repository) &&
+    (receipt.status === 'succeeded' || receipt.status === 'delivered')
+}
+
 // 列表只接收状态提示，详情优先使用实际步骤和核验结果。
 export function taskState(task: TaskSummary & { events?: QueryEvent[] }, verified?: boolean, invalid = false) {
   const last = task.events?.at(-1)?.kind ?? task.last_event
@@ -115,7 +125,7 @@ export function taskState(task: TaskSummary & { events?: QueryEvent[] }, verifie
   if (task.status === 'running' && last === 'needs_number') label = '等待补充编号'
   if (task.status === 'cancelled' && last === 'declined') label = '已拒绝'
   if (task.needs_receipt) label += ' · 待核对回执'
-  const result = verified ?? task.has_result ?? task.events?.some(e => e.kind === 'tool_result' || e.kind === 'evidence')
+  const result = verified ?? task.events?.some(e => isResult(e, task)) ?? task.has_result
   const partial = !!result && task.status !== 'running' && (task.status !== 'succeeded' || invalid)
   return { label, partial }
 }
@@ -126,7 +136,7 @@ export const eventLabel: Record<string, string> = {
   tool_request: '调用查询工具', tool_result: '收到查询结果', error: '执行错误',
   needs_number: '等待补充 PR 编号', awaiting_confirmation: '等待确认',
   confirmed: '已确认操作', declined: '已拒绝操作',
-  evidence: '记录证据', expired: '证据已过期', truncated: '内容已截断',
+  write_dispatched: '提交已批准的写入', evidence: '记录证据', expired: '证据已过期', truncated: '内容已截断',
 }
 
 export const fileLabel: Record<string, string> = {
@@ -157,7 +167,7 @@ export function parsePrReference(input: string) {
   return validPrNumber(number) ? { repository: match[1], number } : null
 }
 
-function sameRepository(value: unknown, repository: string): value is string {
+export function sameRepository(value: unknown, repository: string): value is string {
   return typeof value === 'string' && validRepository(value) &&
     value.toLowerCase() === repository.toLowerCase()
 }

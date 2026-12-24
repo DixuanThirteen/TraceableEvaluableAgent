@@ -4,6 +4,8 @@ import json
 import os
 from datetime import datetime
 
+from .validation import extract_pr
+
 
 def process_birth(pid: int) -> int | None:
     """Windows 进程创建时间，单位为自 Unix 纪元起的微秒。无法核实则不猜测。"""
@@ -75,10 +77,17 @@ def needs_receipt(db, task_id):
         (task_id,),
     ).fetchone():
         return False
-    outstanding = set()
+    repository, question = db.execute(
+        "SELECT repository,question FROM sessions JOIN tasks ON session_id=sessions.id WHERE tasks.id=?",
+        (task_id,),
+    ).fetchone()
+    repository = repository.lower()
+    expected_target = None
+    outstanding = {}
+    seen = set()
     for kind, value in db.execute(
         """SELECT kind,payload FROM events WHERE task_id=?
-           AND kind IN ('write_dispatched','evidence') ORDER BY id""",
+           AND kind IN ('validated','write_dispatched','evidence') ORDER BY id""",
         (task_id,),
     ):
         try:
@@ -87,19 +96,51 @@ def needs_receipt(db, task_id):
             return True
         if not isinstance(payload, dict):
             return True
+        if kind == "evidence" and payload.get("type") != "receipt":
+            continue
+        if "repository" in payload and (
+            not isinstance(payload["repository"], str)
+            or payload["repository"].lower() != repository
+        ):
+            return True
+        if kind == "validated":
+            number = payload.get("pr_number")
+            if type(number) is not int or number < 1 or expected_target is not None:
+                return True
+            expected_target = f"{repository}#{number}"
+            continue
         key = (payload.get("id"), payload.get("target"))
         if not all(isinstance(part, str) and part.strip() for part in key):
             if kind == "write_dispatched":
                 return True
             continue
+        # 原有无工具名的记录按 ID 和目标配对。具名操作必须同时核对工具、仓库与 PR。
+        name = payload.get("name")
+        if "name" in payload and (not isinstance(name, str) or not name.strip()):
+            return True
         if kind == "write_dispatched":
-            outstanding.add(key)
-        elif payload.get("type") == "receipt" and payload.get("status") in (
-            "succeeded",
-            "failed",
-            "delivered",
-        ):
-            outstanding.discard(key)
+            if key[0] in seen:
+                return True
+            if name or "#" in key[1]:
+                try:
+                    bound_target = f"{repository}#{extract_pr(question, repository)}"
+                except ValueError:
+                    return True
+                if key[1].lower() != bound_target or expected_target not in (
+                    None,
+                    bound_target,
+                ):
+                    return True
+            seen.add(key[0])
+            outstanding[key] = name
+        elif payload.get("status") in ("succeeded", "failed", "delivered"):
+            if (
+                key not in outstanding
+                or outstanding[key] != name
+                or (name and "repository" not in payload)
+            ):
+                return True
+            del outstanding[key]
     return bool(outstanding)
 
 

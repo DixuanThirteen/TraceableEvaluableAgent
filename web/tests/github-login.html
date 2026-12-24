@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>GitHub 授权验收</title>
+    <style>body { display: grid; min-height: 100vh; place-items: center; }</style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script type="module">
+      import { createApp, h, ref } from 'vue'
+      import '../src/theme.css'
+      import '../src/style.css'
+      import { initAppearance } from '../src/appearance'
+      import GithubDeviceDialog from '../src/components/GithubDeviceDialog.vue'
+
+      initAppearance(document.documentElement, window)
+      const result = ref('')
+      createApp({
+        render: () => result.value
+          ? h('p', result.value + ' 请关闭测试窗口。')
+          : h(GithubDeviceDialog, {
+              local: false,
+              onSuccess: () => { result.value = '已授权，关闭后自动检查公开 PR。' },
+              onFailed: message => { result.value = message },
+            }),
+      }).mount('#app')
+    </script>
+  </body>
+</html>

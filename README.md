@@ -1,8 +1,26 @@
 # TraceableEvaluableAgent
 
-当前源码为 **v0.1.4 开发版**，已通过 [A5 会话和仓库](docs/development/会话和仓库验收.md)、[A6 任务和证据](docs/development/任务和证据验收.md)和 [A7 数据与兼容](docs/development/数据与兼容验收.md)的开发验收，并通过[第 2 步通用工作台整体验收](docs/development/通用工作台整体验收.md)。[Windows 安装原型](#windows-安装原型)已于 2026-12-24 通过 v0.1.4 实装验收。
+**用自然语言查询公开 GitHub PR，沿着回答里的证据回看每一步。** 在 Windows 桌面端选择仓库和 PR，或从命令行批量提问。每次查询都在本机记录工具参数、返回内容、耗时和执行结果，方便复查模型的判断。
 
-Windows 桌面工作台和命令行都能查询公开 GitHub PR。模型根据问题选择只读工具并提取 PR 编号，Python 核对编号并绑定仓库，Rust MCP 服务实时读取 GitHub，模型再根据结果回答。执行记录保存在本机 SQLite。
+**[下载 Windows x64 安装包](https://github.com/DixuanThirteen/TraceableEvaluableAgent/releases/download/v0.1.5/TraceableEvaluableAgent_0.1.5_x64-setup.exe)** · [v0.1.5 发布说明与校验文件](https://github.com/DixuanThirteen/TraceableEvaluableAgent/releases/tag/v0.1.5) · [从 0.1.4 升级](#windows-安装与升级) · [从源码运行](#在-windows-上运行开发版)
+
+## 第一次查询
+
+1. **安装并配置模型**　打开「设置 → 模型配置」，添加兼容 Chat Completions 且支持工具调用的模型。填写服务地址、模型 ID 和 API Key，检查连接后保存。安装包不含模型或密钥。
+2. **选择一个公开 PR**　在「选择仓库与对象」中输入 `vuejs/core`，展开「PR 编号」，输入 `16684` 并添加到聊天。可匿名查询，也可在[设置中授权 GitHub](#设置-github)。
+3. **提问并核对**　试试「这个 PR 合并到了哪个分支？改了哪些文件？」点击结果中的事实查看证据，再点「来源」回到对应的工具调用。之后可以从历史会话继续追问。
+
+> **数据与费用**　历史会话和执行记录保存在本机 SQLite。提问时，所选模型服务会收到问题、相关上下文及查询所需的工具结果，可能产生费用。打开已有查询记录无需联网。请勿在问题中填写密钥。
+
+## v0.1.5 更新
+
+- **工具清单**　按模块查看可用工具、参数示例和读写类型。服务断开时可重新连接，启动默认采用只读模式。
+- **GitHub 授权**　支持在应用内查看、复制 8 位设备授权码，也可以手动创建个人访问令牌。长会话标题在侧栏末端渐隐。
+- **结果与恢复**　改进多工具查询的文件统计、模型回复截断提示和部分成功标记。对缺失或不匹配的写入回执保留待核对状态，避免重复执行。
+
+## 可查询的内容
+
+模型选择工具，Python Agent 核对仓库与 PR 编号，Rust MCP 服务向 GitHub 请求数据。桌面端和命令行共用以下工具。
 
 | 可以问什么 | 工具 | 可核对的证据 |
 | --- | --- | --- |
@@ -10,11 +28,35 @@ Windows 桌面工作台和命令行都能查询公开 GitHub PR。模型根据�
 | 改了哪些文件？有重命名吗？ | `list_pr_files` | 文件路径、变更类型、重命名前的路径 |
 | 谁参与了主讨论区？提了什么建议？ | `list_pr_comments` | 评论作者、时间、正文和原文链接，不包含行内评论和评审结论 |
 
-可以在同一问题里组合两种查询，例如“目标分支是什么，改了哪些文件？”。桌面右上角的“PR 工具”显示本机 MCP 服务提供的工具、参数与示例，打开清单无需访问 GitHub 或模型服务。可查阅[三项工具的实际查询记录](docs/development/PR三工具验收.md)。
+可以在同一问题里组合两种查询，例如“目标分支是什么，改了哪些文件？”。可查阅[三项工具的实际查询记录](docs/development/PR三工具验收.md)。
+
+## Windows 安装与升级
+
+从 [v0.1.5 发布页](https://github.com/DixuanThirteen/TraceableEvaluableAgent/releases/tag/v0.1.5) 下载 `TraceableEvaluableAgent_0.1.5_x64-setup.exe` 和 `SHA256SUMS.txt`。安装程序未签名。可在下载目录打开 PowerShell，核对以下命令的输出与校验文件是否一致。
+
+```powershell
+Get-FileHash .\TraceableEvaluableAgent_0.1.5_x64-setup.exe -Algorithm SHA256
+```
+
+- **首次安装**　运行安装程序，按向导安装到当前用户目录。安装包包含桌面界面、Python Agent 和 Rust MCP 服务，无需另装开发工具。若系统缺少 WebView2 运行时，安装时需要联网下载。
+- **从 0.1.4 升级**　建议先在「设置 → 本地数据」导出历史库，退出应用，再运行新安装程序并沿用原目录。升级后可在「设置 → 关于」核对版本，在历史会话和模型配置中核对原有数据。历史库导出不包含模型配置和密钥。
+- **卸载与重装**　默认卸载会保留历史、配置和已保存的凭据。若要移除本机密钥，请在卸载前分别到「模型配置」和「GitHub」清除。仅本次使用的密钥随进程退出失效。
+
+安装版历史库位于 `%LOCALAPPDATA%\com.traceableevaluableagent.desktop\history.sqlite3`，与开发版分开。迁移方式见[本地数据与恢复](#本地数据与恢复)。
+
+## 内置工具与写入审批
+
+点击右上角 **内置工具 → 工具清单**，按模块查看已核验的工具、用途、参数示例和读写类型。清单只连接本机 MCP 服务，无需模型配置或 GitHub 登录。服务断开或工具定义不匹配时，清单会显示原因。修复服务后点击「重新连接」即可重新核验。
+
+启动时默认为「只读模式」。在清单切换至「完整模式」后，写入工具才可用，每项写入都要单独批准。运行中的任务不能切换模式。**v0.1.5 的正式清单在两种模式下均为上述 3 个只读 PR 工具。** 本次用独立测试服务验证写入审批，不会修改 GitHub。
+
+写入弹窗列出原因、目标、最终内容和影响。「允许本次」仅对当前任务的这项操作有效，聊天里的同意文字无效。拒绝、关闭或超时均不会执行。已提交但未收到匹配回执时，任务会标注「待核对回执」，不会自动重发。
+
+命令行可在仓库根目录运行 `uv run --locked --project app traceable-agent tools` 查看清单。给 `tools` 或 `query` 添加 `--full` 只对本次命令启用完整模式。`query --confirm-tools` 可开启只读逐次确认。交互式终端提示时输入 `allow` 允许本次操作，其他输入或非交互式管道均按拒绝处理。
 
 ## 在桌面端配置模型
 
-使用当前源码启动或重新构建的桌面版，点击左下角 **设置 → 模型配置 → 新增配置**。首次打开且缺少配置时，也能从聊天区的「设置模型」直接进入表单。此时仍可浏览历史会话、PR 工具清单和查询记录。
+点击左下角 **设置 → 模型配置 → 新增配置**。首次打开且缺少配置时，也能从聊天区的「设置模型」直接进入表单。此时仍可浏览历史会话、内置工具清单和查询记录。
 
 切换设置分类时会保留正在填写的模型配置，关闭窗口会丢弃未保存的表单。外观选项会即时保存。
 
@@ -33,9 +75,13 @@ Windows 桌面工作台和命令行都能查询公开 GitHub PR。模型根据�
 
 ### 设置 GitHub
 
-在 **设置 → GitHub** 中可匿名读取公开 PR，也可以输入个人访问令牌。点击 **检查连接** 测试当前令牌或新输入的令牌，点击 **保存令牌** 后，后续 PR 选择和查询才会使用新令牌。默认仅本次使用，勾选本机保存会写入 Windows 凭据管理器。切换到仅本次使用会删除原本机令牌，清除令牌后恢复匿名读取。
+在 **设置 → GitHub** 中可匿名读取公开 PR。点击 **创建令牌** 会在默认浏览器打开 [GitHub 细粒度个人访问令牌创建页](https://github.com/settings/personal-access-tokens/new?name=TraceableEvaluableAgent)，预填应用名称。请核对浏览器登录的账号，按需选择有效期。读取公开 PR 只需默认的公开仓库只读权限。生成后复制新令牌，粘贴到应用中，点击 **检查连接** 和 **保存令牌**。应用不会读取浏览器中的登录信息或已有个人令牌。
 
-检测仅向 GitHub 读取公开样例仓库的 PR 列表。界面分别说明读取、Actions 重跑、创建发布的权限状态。无法确认目标仓库写权限时显示「待验证」。检测不会尝试写入。模型和 GitHub 的最近检测结果保留至应用退出。向量检索、通知服务暂时仅提供独立的状态页。详见[连接检测与外部服务验收](docs/development/连接检测与外部服务验收.md)。
+点击 **浏览器授权**，在弹窗中查看 8 位授权码。点击 **复制并打开 GitHub** 后，在 `github.com/login/device` 粘贴短码，核对账号和授权请求后确认。也可以点短码旁的复制按钮单独复制。应用会自动接收 OAuth 访问令牌，只请求公开信息的访问权限。授权成功会替换当前令牌，取消、拒绝或超时会保留原设置。若提示 Device Flow 未启用，可先使用「创建令牌」。应用所有者可按[构建说明](scripts/README.md#github-浏览器授权)启用设备授权。
+
+令牌默认仅本次使用，勾选本机保存会写入 Windows 凭据管理器。切换到仅本次使用会删除原本机令牌，清除令牌后恢复匿名读取。
+
+检测仅向 GitHub 读取公开样例仓库的 PR 列表。界面分别说明读取、Actions 重跑、创建发布的权限状态。无法确认目标仓库写权限时显示「待验证」。浏览器授权只读，写权限显示「不可用」不影响查询。检测不会尝试写入，当前版本也未提供重跑或发布工具。模型和 GitHub 的最近检测结果保留至应用退出。向量检索、通知服务暂时仅提供独立的状态页。详见[连接检测与外部服务验收](docs/development/连接检测与外部服务验收.md)。
 
 ### 外观与诊断
 
@@ -44,32 +90,6 @@ Windows 桌面工作台和命令行都能查询公开 GitHub PR。模型根据�
 窄窗口下从左上角展开侧栏。聚焦设置分类后用 ↑、↓ 切换，Home、End 跳到首尾。按 Esc 退出当前编辑或关闭弹窗。长代码、变更文件和用量表格可用 Tab 聚焦，再用方向键滚动。
 
 打开 **设置 → 关于** 查看版本、数据目录和运行文件状态。「导出脱敏诊断」会在系统下载目录新建 JSON 文件，仅包含应用名称与版本、系统与架构、运行模式和文件是否存在。目录路径、密钥、模型配置和聊天内容均不会写入文件。详见[外观与可用性验收](docs/development/外观与可用性验收.md)。
-
-## Windows 安装原型
-
-使用 x64 安装程序 `TraceableEvaluableAgent_0.1.4_x64-setup.exe`，按向导安装到当前用户目录。从开始菜单打开应用即可查看「PR 工具」和本机查询记录。安装包内含 Vue 界面、Python Agent 与 Rust MCP 服务，不需要克隆仓库或另装 Python、Node.js、Rust。若机器缺少 WebView2 运行时，安装时需要联网下载。当前原型未做代码签名。
-
-安装版使用 `%LOCALAPPDATA%\com.traceableevaluableagent.desktop\history.sqlite3`，与开发版分开。安装包不含模型密钥。v0.1.4 支持会话管理、任务证据回看和本地历史导入导出。首次启动可直接在「设置 → 模型配置」中填写服务信息、检查连接并保存。Windows 11 标题栏与侧栏共用主题背景，最左侧按钮用于展开或收起侧栏。
-
-2026 年 12 月 15 日的 v0.1.3 旧包没有设置窗口。如仍在使用旧包，可按下方方式一次性传入环境变量。两次构建的 v0.1.3 安装程序文件名相同，可用验收记录中的 SHA-256 区分。
-
-在新的 PowerShell 窗口中运行以下命令。若自定义了安装目录，请同步修改第一行。密钥输入时不回显，不会保存到命令历史。
-
-```powershell
-$app = Join-Path $env:LOCALAPPDATA 'TraceableEvaluableAgent\TraceableEvaluableAgent.exe'
-$env:LLM_BASE_URL = Read-Host '模型 API 根地址'
-$env:LLM_MODEL = Read-Host '模型标识符'
-$key = Read-Host '模型 API 密钥' -AsSecureString
-try {
-    $env:LLM_API_KEY = [System.Net.NetworkCredential]::new('', $key).Password
-    Start-Process -FilePath $app
-} finally {
-    Remove-Item Env:LLM_API_KEY -ErrorAction SilentlyContinue
-    $key.Dispose()
-}
-```
-
-从源码生成安装程序，见 [Windows 构建与复测](scripts/README.md)。[安装原型验收记录](docs/development/Windows安装原型验收.md)包含本次构建的 SHA-256 和测试范围。最终版还需在干净 Windows 环境复验。
 
 ## 在 Windows 上运行开发版
 
@@ -199,7 +219,7 @@ uv run --locked --project app --env-file .env traceable-agent experiment --repo 
 
 ## 查看历史
 
-在桌面右上角选择 **PR 工具 → 查询记录**，可查看当前数据库最近 50 条任务。开发版默认与命令行共用数据库，安装版使用独立数据库。打开记录只读取本地数据，不会重新请求模型或 GitHub，也不会改变聊天草稿。点击刷新按钮可更新列表或当前任务状态。
+在桌面右上角选择 **内置工具 → 查询记录**，可查看当前数据库最近 50 条任务。开发版默认与命令行共用数据库，安装版使用独立数据库。打开记录只读取本地数据，不会重新请求模型或 GitHub，也不会改变聊天草稿。点击刷新按钮可更新列表或当前任务状态。
 
 以下命令无需模型配置或网络。先查看最近 20 条任务，再用首列的完整 ID 查询单条记录。
 
@@ -228,7 +248,7 @@ uv run --locked --project app traceable-agent show $taskId
 cargo fmt --all -- --check
 cargo clippy --locked --workspace --all-targets
 cargo test --locked --workspace
-cargo test --locked -p traceable-desktop -- --ignored
+cargo test --locked -p traceable-desktop -- --ignored --skip live_device_flow
 npm.cmd --prefix web test
 npm.cmd --prefix web run build
 uv run --locked --project app ruff check app
@@ -239,3 +259,9 @@ uv run --locked --project app pytest -q app/tests
 前端生产构建完成后，运行 `node web/tests/task-viewport.mjs`，在四种窗口尺寸下检查切回长任务时的当前步骤、补参框和确认按钮。脚本默认使用 Windows 上的 Google Chrome，其他安装位置可通过环境变量 `CHROME_PATH` 指定可执行文件。
 
 [命令行验收记录](docs/development/命令行查询验收.md) · [桌面查询验收记录](docs/development/桌面查询验收.md) · [Python 应用](app/README.md) · [Rust MCP 服务](crates/mcp-server/README.md)
+
+## 构建与验收
+
+[构建 Windows 安装包](scripts/README.md#构建-windows-x64-安装包) · [工具和审批](docs/development/内置工具与写入审批验收.md) · [整版测试](docs/development/v0.1.5第二轮整版验收.md) · [Windows 安装与升级记录](docs/development/Windows安装原型验收.md)
+
+验收记录中的散列值对应各次测试构建。发布包请以 GitHub Release 随附的 `SHA256SUMS.txt` 为准。

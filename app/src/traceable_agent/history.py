@@ -60,7 +60,7 @@ CREATE TABLE IF NOT EXISTS model_executions (
     CHECK ((task_id IS NOT NULL) + (turn_id IS NOT NULL) + (failed_thread_id IS NOT NULL) = 1)
 );
 """ + threads.SCHEMA
-# 只读事件类型来补充列表状态，不加载证据正文，也不改变原始终态。
+# 列表在 SQL 中区分失败回执和有效结果，不传输证据正文，不改变原始终态。
 _TASKS = """
 SELECT tasks.id, session_id, repository, question, started_at, status, detail, elapsed_ms, execution, parent_id,
        EXISTS(SELECT 1 FROM receipt_holds WHERE task_id=tasks.id) AS needs_receipt,
@@ -68,7 +68,12 @@ SELECT tasks.id, session_id, repository, question, started_at, status, detail, e
            (SELECT kind FROM events WHERE task_id = tasks.id ORDER BY id DESC LIMIT 1)
        END AS last_event,
        CASE WHEN status NOT IN ('running', 'succeeded') THEN
-           EXISTS(SELECT 1 FROM events WHERE task_id = tasks.id AND kind IN ('tool_result', 'evidence'))
+           EXISTS(SELECT 1 FROM events WHERE task_id = tasks.id AND
+             (kind='tool_result' OR (kind='evidence' AND CASE WHEN json_valid(payload) THEN
+                json_extract(payload,'$.type') IS NOT 'receipt'
+                OR (json_extract(payload,'$.status') IN ('succeeded','delivered')
+                    AND NOT EXISTS(SELECT 1 FROM receipt_holds WHERE task_id=tasks.id))
+              END)))
        END AS has_result
 FROM tasks JOIN sessions ON sessions.id = tasks.session_id
 LEFT JOIN model_executions e ON e.task_id = tasks.id
@@ -228,6 +233,12 @@ class History:
     def repository_for(self, task_id: str) -> str:
         """执行工具时使用内存中的原始仓库名，避免误用历史中已脱敏的文本。"""
         return self._active[task_id][0]
+
+    def saved_repository_for(self, task_id: str) -> str:
+        return self._db.execute(
+            "SELECT repository FROM sessions JOIN tasks ON session_id=sessions.id WHERE tasks.id=?",
+            (task_id,),
+        ).fetchone()[0]
 
     def event(
         self,

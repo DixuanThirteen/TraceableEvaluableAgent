@@ -31,26 +31,43 @@ async def _query(history, request, started, stream, config):
     tool = None
     ticket = None
     decision = None
+    preview = None
 
     def decide(message):
-        if decision and not decision.done() and message.get("ticket") == ticket:
+        if (
+            decision
+            and not decision.done()
+            and type(message.get("ticket")) is int
+            and message["ticket"] == ticket
+        ):
             decision.set_result(message)
 
-    async def review(run, name, number, missing):
-        nonlocal tool, ticket, decision
-        tool = name
-        if not missing and not request.get("confirm_tools"):
-            return True
+    async def ask(run, kind, audit, write=None):
+        nonlocal ticket, decision, preview
         # 一次只允许当前步骤的答复唤醒等待者，控制标识不入库。
         ticket = secrets.randbits(48)
         decision = loop.create_future()
+        preview = write
         try:
-            run.record(
-                "needs_number" if missing else "awaiting_confirmation", {"name": name}
-            )
-            reply = await decision
+            run.record(kind, audit)
+            return await decision
         finally:
-            ticket = decision = None
+            ticket = decision = preview = None
+
+    async def approve_write(run, audit, write):
+        nonlocal tool
+        tool = audit["name"]
+        reply = await ask(run, "awaiting_confirmation", audit, write)
+        return reply.get("approve") is True and reply.get("number") is None
+
+    async def review(run, name, number, missing):
+        nonlocal tool
+        tool = name
+        if not missing and not request.get("confirm_tools"):
+            return True
+        reply = await ask(
+            run, "needs_number" if missing else "awaiting_confirmation", {"name": name}
+        )
         if reply.get("approve") is not True:
             run.record("declined", {"name": name})
             return False
@@ -100,7 +117,7 @@ async def _query(history, request, started, stream, config):
             # started 只表示进程已接管任务。其余通知与已保存的事件一一对应。
             if kind != "started":
                 step += 1
-            if kind == "tool_request":
+            if kind in ("tool_request", "write_dispatched"):
                 remaining -= 1
             seconds = time_limit(config) - (monotonic() - started)
             extra["budget"] = {
@@ -111,7 +128,9 @@ async def _query(history, request, started, stream, config):
                 "tool": tool,
                 "ticket": ticket,
             }
-            if kind == "tool_result":
+            if preview is not None:
+                extra["budget"]["write"] = preview
+            if kind in ("tool_result", "evidence"):
                 tool = None
         _send(type="progress", task_id=identifier, kind=kind, **extra)
 
@@ -128,6 +147,8 @@ async def _query(history, request, started, stream, config):
             parent_id=request.get("parent_id"),
             prompt=request.get("prompt"),
             review=review if interactive else None,
+            full=request.get("full") is True,
+            approve_write=approve_write if interactive else None,
         )
     except asyncio.CancelledError:
         return history.get(task_id)
@@ -139,6 +160,10 @@ def _dispatch(history, request, started, stream):
     action = request.get("action")
     if action == "local_data":
         return history.manage_data(request)
+    if action == "tool_catalog":
+        from .services import catalog_modules
+
+        return asyncio.run(catalog_modules(request.get("full") is True))
     if action == "pr_tools":
         from .services import tool_catalog
 

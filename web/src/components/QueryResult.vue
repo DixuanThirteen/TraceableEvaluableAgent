@@ -5,7 +5,7 @@ import {
   ArrowRight, ChevronRight, CircleAlert, Clock3, ExternalLink, File, Files, FileText,
   GitPullRequest, ListTree, MessageSquare, Search, TriangleAlert,
 } from '@lucide/vue'
-import { duration, eventLabel, evidenceFor, fileLabel, formatTime, taskState, type Task } from '../query'
+import { duration, eventLabel, evidenceFor, fileLabel, formatTime, isResult, taskState, type Task } from '../query'
 import OverviewPanel from './OverviewPanel.vue'
 import AnswerText from './AnswerText.vue'
 import ExecutionDetails from './ExecutionDetails.vue'
@@ -28,7 +28,8 @@ const panel = useTemplateRef('panel')
 const trace = useTemplateRef('trace')
 const facts = computed(() => factsFor(props.task, evidence.value))
 const items = computed(() => taskItems(props.task))
-const hasEvidence = computed(() => !!facts.value.length || items.value.some(item => item.label !== '最后执行步骤'))
+const hasEvidence = computed(() => !!facts.value.length || items.value.some(item =>
+  item.label !== '最后执行步骤' && isResult(props.task.events[item.step], props.task)))
 const notes = computed(() => checksFor(props.task, evidence.value, hasEvidence.value, !!props.newer))
 const state = computed(() => taskState(props.task, hasEvidence.value, evidence.value.invalid))
 const copy = computed(() => [

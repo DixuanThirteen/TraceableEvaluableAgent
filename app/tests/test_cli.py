@@ -18,7 +18,7 @@ from time import monotonic
 import mcp
 import pytest
 
-from traceable_agent import cli, desktop, llm_chat, services
+from traceable_agent import agent, cli, desktop, llm_chat, services
 from traceable_agent.history import History
 from traceable_agent.model_config import resolve_model_config
 
@@ -199,7 +199,9 @@ class FakeAPIs(BaseHTTPRequestHandler):
                         "index": 0,
                         "message": message,
                         "finish_reason": (
-                            "tool_calls" if "tool_calls" in message else "stop"
+                            "length"
+                            if self.server.truncate_at == step
+                            else "tool_calls" if "tool_calls" in message else "stop"
                         ),
                     }
                 ],
@@ -211,6 +213,7 @@ class FakeAPIs(BaseHTTPRequestHandler):
 def _server():
     with ThreadingHTTPServer(("127.0.0.1", 0), FakeAPIs) as server:
         server.requests = []
+        server.truncate_at = None
         server.routes = []
         server.echo = False
         server.served_model = None
@@ -228,6 +231,36 @@ def _server():
         finally:
             server.shutdown()
             thread.join()
+
+
+@pytest.mark.parametrize("step", [0, 1])
+def test_truncated_query_never_succeeds_or_dispatches_cut_off_calls(
+    apis, tmp_path, step
+):
+    apis.truncate_at = step
+    apis.usage = {"prompt_tokens": 40, "completion_tokens": 12, "total_tokens": 52}
+    with History(tmp_path / "truncated.db") as history:
+        task = asyncio.run(
+            agent.run_query(history, "owner/repo", "PR #42 改了哪些文件？")
+        )
+        assert task["status"] == "failed" and "截断" in task["detail"]
+        assert bool(task.get("has_result")) == bool(step)
+        assert len(apis.requests) == step + 1
+        assert [e["kind"] for e in task["events"]].count("tool_request") == step
+        call = task["execution"]["calls"][-1]
+        assert call["finishReason"] == "length" and call["totalTokens"] == 52
+
+
+def test_truncated_chat_marks_partial_text_and_excludes_it_from_followup(apis):
+    apis.calls = []
+    apis.truncate_at = 0
+    execution = {}
+    answer = llm_chat.ask_model("第一轮", execution=execution)
+    assert "模拟模型摘要" in answer and "截断" in answer
+    turn = {"prompt": "第一轮", "answer": answer, "task": None, "execution": execution}
+    assert llm_chat.chat_messages([turn], "追问") == [
+        {"role": "user", "content": "追问"}
+    ]
 
 
 @pytest.fixture
@@ -362,6 +395,35 @@ def test_manual_model_check(apis, monkeypatch, path, service, reply, tools, coun
     assert not apis.paths
     assert len(apis.requests) == count
     assert "tools" not in apis.requests[0]
+
+
+@pytest.mark.parametrize("fault", ["disconnect", "schema", "duplicate", "unknown"])
+def test_pr_query_survives_isolated_service_fault(apis, command, monkeypatch, fault):
+    from fixture_mcp import fixture_service
+
+    monkeypatch.setattr(
+        services, "BUILTINS", (*services.BUILTINS, fixture_service(fault))
+    )
+    apis.calls = ["list_pr_files"]
+    output = command("query", "--full", "--repo", "owner/repo", "PR #42 改了什么？")
+    task = json.loads(command("show", output.split()[0]))
+    events = {e["kind"]: e["payload"] for e in task["events"]}
+    assert "awaiting_confirmation" not in events
+    assert events["mcp_ready"]["issues"]
+    assert "other_tool" not in events["mcp_ready"]["tools"]
+    assert apis.paths == [PULL + "/files?per_page=100"]
+    assert task["status"] == "succeeded"
+
+
+def test_pr_decline_stops_before_github(apis, command, monkeypatch):
+    apis.calls = ["list_pr_files"]
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdin, "readline", lambda: "no")
+    output = command(
+        "query", "--confirm-tools", "--repo", "owner/repo", "PR #42 改了什么？", code=1
+    )
+    assert "cancelled" in output and not apis.paths and len(apis.requests) == 1
 
 
 def test_github_credential_bootstrap_is_not_a_tool(apis, monkeypatch):

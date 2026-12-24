@@ -5,14 +5,12 @@ import json
 import logging
 import os
 from contextlib import asynccontextmanager
-from typing import TYPE_CHECKING
 
+from .catalog import PR_TOOLS, QueryError, Service
 from .model_config import ModelConfig, redact_text
+from .registry import Registry, open_registry
 from .runtime import runtime_path
-from .validation import TOOL_RESULTS, valid_result
-
-if TYPE_CHECKING:
-    from mcp import ClientSession
+from .validation import valid_result
 
 SERVER = runtime_path(
     "TRACEABLE_MCP_SERVER",
@@ -20,88 +18,35 @@ SERVER = runtime_path(
 )
 
 
-class QueryError(Exception):
-    """可向用户展示并写入执行记录的查询错误。"""
-
-
-def model_tools(tools) -> list[dict]:
-    # 同时对比数量和名称，避免同名工具被字典覆盖后漏检。
-    by_name = {tool.name: tool for tool in tools}
-    if len(tools) != len(TOOL_RESULTS) or by_name.keys() != TOOL_RESULTS.keys():
-        raise QueryError("MCP 工具清单不匹配，请重新构建 traceable-mcp-server。")
-    definitions = []
-    for name in TOOL_RESULTS:
-        tool = by_name[name]
-        schema = tool.inputSchema
-        properties = schema.get("properties", {})
-        if (
-            not tool.annotations
-            or tool.annotations.readOnlyHint is not True
-            or set(properties) != {"repository", "pr_number"}
-            or set(schema.get("required", ())) != set(properties)
-            or properties["repository"].get("type") != "string"
-            or properties["pr_number"].get("type") != "integer"
-            or not tool.description
-        ):
-            raise QueryError(f"MCP 工具 {name} 的只读声明或参数不符合预期。")
-        # MCP 需要仓库和编号。只向模型开放编号，仓库由执行端从会话注入。
-        definitions.append(
-            {
-                "type": "function",
-                "function": {
-                    "name": name,
-                    "description": tool.description,
-                    "parameters": {
-                        "type": "object",
-                        "properties": {"pr_number": properties["pr_number"]},
-                        "required": ["pr_number"],
-                        "additionalProperties": False,
-                    },
-                },
-            }
-        )
-    return definitions
+BUILTINS = (Service("repo", "代码仓库", "traceable-mcp-server", SERVER, PR_TOOLS),)
 
 
 @asynccontextmanager
-async def tool_session(github_token: str | None = None):
-    """一次查询复用同一 MCP 会话，退出时依次关闭会话和子进程管道。"""
-    from mcp import ClientSession, StdioServerParameters, stdio_client
+async def tool_session(github_token: str | None = None, *, full=False):
+    async with open_registry(
+        BUILTINS, full=full, github_token=github_token
+    ) as registry:
+        if not registry.tools:
+            reasons = [
+                reason for module in registry.modules for reason in module["issues"]
+            ]
+            raise QueryError("没有可用的工具。" + "；".join(reasons))
+        yield registry, [tool.definition() for tool in registry.tools.values()]
 
-    if not SERVER.is_file():
-        if "TRACEABLE_MCP_SERVER" in os.environ:
-            raise QueryError("找不到安装的 MCP 工具服务，请重新安装桌面应用。")
-        raise QueryError(
-            "找不到工具服务，请先运行 cargo build -p traceable-mcp-server。"
-        )
-    # SDK 的默认环境白名单不含模型凭据。不要把整个 os.environ 传给工具进程。
-    args = ["--github-stdin"] if github_token else []
-    params = StdioServerParameters(command=str(SERVER), args=args)
-    async with stdio_client(params) as streams, ClientSession(*streams) as session:
-        if github_token:
-            # 仅本地服务启动时消费首帧。凭据不进入环境、命令行、工具参数或会话日志。
-            from mcp.shared.message import SessionMessage
-            from mcp.types import JSONRPCMessage, JSONRPCNotification
 
-            frame = JSONRPCNotification(
-                jsonrpc="2.0", method="local/github", params={"token": github_token}
-            )
-            await streams[1].send(SessionMessage(JSONRPCMessage(frame)))
-        await session.initialize()
-        tools = (await session.list_tools()).tools
-        yield session, model_tools(tools)
+async def catalog_modules(full=False):
+    async with open_registry(BUILTINS, full=full) as registry:
+        return registry.modules
 
 
 async def tool_catalog() -> list[dict]:
-    """按查询时相同的校验规则读取本地工具说明，无需访问模型或 GitHub。"""
-    async with tool_session() as (_, tools):
-        return [
-            {
-                "name": tool["function"]["name"],
-                "description": tool["function"]["description"],
-            }
-            for tool in tools
-        ]
+    """兼容原桌面入口，仅返回已核验的 PR 工具。"""
+    return [
+        tool
+        for module in await catalog_modules()
+        if module["id"] == "repo"
+        for tool in module["tools"]
+    ]
 
 
 def model_client(config: ModelConfig):
@@ -143,10 +88,10 @@ def model_client(config: ModelConfig):
 
 
 @asynccontextmanager
-async def connect(config: ModelConfig, github_token: str | None = None):
+async def connect(config: ModelConfig, github_token: str | None = None, *, full=False):
     async with (
         model_client(config) as client,
-        tool_session(github_token) as (session, tools),
+        tool_session(github_token, full=full) as (session, tools),
     ):
         yield client, session, tools
 
@@ -196,7 +141,19 @@ async def complete(client, request: dict, call: dict) -> dict:
         _report_usage(call, reply, client.api_key)
         if not reply.choices:
             raise QueryError("模型未返回任何选项。")
-        message = reply.choices[0].message.model_dump(
+        choice = reply.choices[0]
+        if getattr(choice, "finish_reason", None) == "length":
+            call["finishReason"] = "length"
+            # 即使截断后的参数恰好是合法 JSON，也不能派发工具。
+            if (
+                request.get("tools")
+                or getattr(choice.message, "tool_calls", None)
+                or not getattr(choice.message, "content", None)
+            ):
+                raise QueryError(
+                    "模型输出达到上限，回答已截断。请增大最大输出量或缩小问题范围。"
+                )
+        message = choice.message.model_dump(
             include={
                 "role": True,
                 "content": True,
@@ -234,8 +191,10 @@ async def complete(client, request: dict, call: dict) -> dict:
     raise QueryError(message)
 
 
-async def call_tool(session: ClientSession, name: str, arguments: dict) -> dict:
-    result = await session.call_tool(name, arguments)
+async def call_tool(
+    session: Registry, name: str, arguments: dict, *, before_call=None
+) -> dict:
+    result = await session.call_tool(name, arguments, before_call=before_call)
     if result.isError:
         message = getattr(result.content[0], "text", "") if result.content else ""
         raise QueryError(message or "GitHub PR 查询失败。")

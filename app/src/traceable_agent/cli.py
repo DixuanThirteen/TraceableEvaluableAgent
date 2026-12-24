@@ -5,7 +5,9 @@ import asyncio
 import json
 import sqlite3
 import sys
+from contextlib import suppress
 from pathlib import Path
+from threading import Thread
 from time import monotonic
 
 from .history import DEFAULT_DATABASE, History
@@ -24,6 +26,14 @@ def _parser() -> argparse.ArgumentParser:
     )
     commands = parser.add_subparsers(dest="command", required=True)
     query = commands.add_parser("query", help="在线查询一个 PR")
+    query.add_argument(
+        "--full", action="store_true", help="完整模式，每项写入仍须在终端单独批准"
+    )
+    query.add_argument(
+        "--confirm-tools", action="store_true", help="逐次确认只读工具调用"
+    )
+    catalog = commands.add_parser("tools", help="核对本机内置工具清单")
+    catalog.add_argument("--full", action="store_true", help="显示完整模式的工具")
     query.add_argument("--repo", required=True, help="绑定的公开仓库 owner/repo")
     query.add_argument(
         "question", help="在问题中指定一个 PR，例如“PR #42 的主讨论区有哪些评论？”"
@@ -123,12 +133,68 @@ def _display(task: dict):
         render(result[key])
 
 
+async def _ask(run, audit, lines):
+    run.record("awaiting_confirmation", audit)
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        return False
+    for line in lines:
+        _line(line)
+    print("输入 allow 允许本次，其他输入拒绝", flush=True)
+    loop = asyncio.get_running_loop()
+    future = loop.create_future()
+
+    def read():
+        try:
+            approved = sys.stdin.readline().strip() == "allow"
+        except (ValueError, OSError):
+            approved = False
+        with suppress(RuntimeError):
+            loop.call_soon_threadsafe(
+                lambda: None if future.done() else future.set_result(approved)
+            )
+
+    # 任务超时后不等待阻塞在终端上的读取线程。
+    Thread(target=read, daemon=True).start()
+    return await future
+
+
+async def _approve_write(run, audit, preview):
+    return await _ask(
+        run,
+        audit,
+        [
+            "写入审批 · " + audit["name"],
+            "原因 · " + preview["reason"],
+            "目标 · " + preview["target"],
+            "最终内容 · " + json.dumps(preview["content"], ensure_ascii=False),
+            "影响 · " + preview["impact"],
+        ],
+    )
+
+
+async def _review(run, name, number, missing):
+    audit = {"name": name, "pr_number": number}
+    ok = await _ask(
+        run,
+        audit,
+        [f"只读查询 · {name} · {run.history.repository_for(run.task_id)}#{number}"],
+    )
+    run.record("confirmed" if ok else "declined", audit)
+    return ok
+
+
 def main() -> int:
     started = monotonic()
     if hasattr(sys.stdout, "reconfigure") and not sys.stdout.isatty():
         sys.stdout.reconfigure(encoding="utf-8")
     args = _parser().parse_args()
     try:
+        if args.command == "tools":
+            from .services import catalog_modules
+
+            modules = asyncio.run(catalog_modules(args.full))
+            print(json.dumps(modules, ensure_ascii=False, indent=2))
+            return 0 if any(m["tools"] for m in modules) else 1
         with History(args.database) as history:
             if args.command == "history":
                 for task in history.recent():
@@ -157,7 +223,15 @@ def main() -> int:
                 from .agent import run_query
 
                 task = asyncio.run(
-                    run_query(history, args.repo, args.question, started=started)
+                    run_query(
+                        history,
+                        args.repo,
+                        args.question,
+                        started=started,
+                        full=args.full,
+                        approve_write=_approve_write,
+                        review=_review if args.confirm_tools else None,
+                    )
                 )
                 _display(task)
                 return 0 if task["status"] == "succeeded" else 1

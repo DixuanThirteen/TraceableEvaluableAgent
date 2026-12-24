@@ -53,7 +53,10 @@ def chat_messages(
             with_target(turn["prompt"], turn.get("target")),
             turn["answer"],
         )
-        if answer == NO_REPLY:
+        if answer == NO_REPLY or any(
+            isinstance(c, dict) and c.get("finishReason") == "length"
+            for c in (turn.get("execution") or {}).get("calls", [])
+        ):
             continue
         evidence_id = None
         if task := turn["task"]:
@@ -124,7 +127,10 @@ def ask_model(
     answer = asyncio.run(_reply(config, fitted, execution)).get("content")
     if not isinstance(answer, str) or not answer.strip():
         raise QueryError("模型没有返回可显示的文字。")
-    return redact_text(visible_reply(answer), config.api_key)
+    answer = visible_reply(answer)
+    if execution["calls"] and execution["calls"][-1].get("finishReason") == "length":
+        answer += "\n\n（回答已截断，达到输出上限。请增大最大输出量或缩小问题范围。）"
+    return redact_text(answer, config.api_key)
 
 
 def _dispatch() -> None:

@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, useTemplateRef } from 'vue'
+import GithubDeviceDialog from './GithubDeviceDialog.vue'
 import { invoke } from '@tauri-apps/api/core'
-import { LoaderCircle, PlugZap } from '@lucide/vue'
+import { ExternalLink, LoaderCircle, PlugZap } from '@lucide/vue'
 import { checkGithub, checkState, githubCheck, type Mode, type WriteAccess } from '../connections'
 
 const input = useTemplateRef('password')
@@ -9,6 +10,12 @@ const clearButton = useTemplateRef('clearButton')
 const cancelButton = useTemplateRef('cancelButton')
 const checkButton = useTemplateRef('checkButton')
 const mode = ref<Mode>()
+const deviceFlow = ref(false)
+const opening = ref(false)
+const showHint = ref(false)
+const login = ref(false)
+const authButton = useTemplateRef('authButton')
+const notice = ref('')
 const local = ref(false)
 const dirty = ref(false)
 const confirming = ref(false)
@@ -16,7 +23,7 @@ const saving = ref(false)
 const error = ref('')
 const draft = checkState<WriteAccess>()
 const state = computed(() => dirty.value ? draft : githubCheck)
-const busy = computed(() => saving.value || state.value.running)
+const busy = computed(() => saving.value || state.value.running || opening.value || login.value)
 const labels = { anonymous: '匿名读取', session: '已设置 · 仅本次使用', local: '已设置 · 本机保存' }
 const access = computed(() => {
   if (!dirty.value && mode.value === 'anonymous') return '不可用 · 需要令牌'
@@ -29,13 +36,49 @@ const access = computed(() => {
 async function load() {
   error.value = ''
   try {
-    mode.value = await invoke<Mode>('get_github_settings')
+    const settings = await invoke<{ mode: Mode; deviceFlow: boolean }>('get_github_settings')
+    mode.value = settings.mode
+    deviceFlow.value = settings.deviceFlow
     local.value = mode.value === 'local'
   } catch {
     error.value = '无法读取 GitHub 凭据，请检查 Windows 凭据管理器。'
   }
 }
 onMounted(load)
+
+async function createToken() {
+  if (busy.value) return
+  opening.value = true
+  error.value = notice.value = ''
+  try {
+    await invoke('open_github_token_page')
+    showHint.value = true
+  } catch {
+    error.value = '无法打开 GitHub，请检查系统默认浏览器后重试。'
+  } finally {
+    opening.value = false
+    restoreFocus(input.value)
+  }
+}
+
+function authorize() {
+  if (busy.value || dirty.value || !deviceFlow.value) return
+  showHint.value = false
+  error.value = notice.value = ''
+  login.value = true
+}
+
+function finishLogin(result?: Mode, message = '') {
+  login.value = false
+  if (result) {
+    mode.value = result
+    githubCheck.last = undefined
+    notice.value = 'GitHub 已授权，可以检查连接。'
+  } else {
+    error.value = message
+  }
+  restoreFocus(authButton.value)
+}
 
 function confirmClear(show: boolean) {
   confirming.value = show
@@ -53,6 +96,8 @@ function restoreFocus(target: HTMLElement | null) {
 }
 
 function change() {
+  showHint.value = false
+  notice.value = ''
   dirty.value = !!input.value?.value
   draft.last = undefined
   confirming.value = false
@@ -97,12 +142,25 @@ async function save(clear: boolean) {
 
 <template>
   <div class="github">
-    <p>公开仓库可匿名读取。配置个人访问令牌后，PR 选择和查询将使用该令牌，仅连接 api.github.com。</p>
+    <p>公开仓库可匿名读取。配置令牌后，PR 选择和查询会使用该令牌访问 api.github.com。</p>
     <div v-if="error" class="error-text" role="alert">{{ error }}</div>
     <button v-if="!mode && error" class="secondary" @click="load">重试</button>
     <template v-if="mode">
       <fieldset :disabled="busy">
-        <div class="row"><strong>个人访问令牌</strong><span class="trailing">{{ labels[mode] }}</span></div>
+        <div v-if="deviceFlow && !dirty && !confirming" class="row">
+          <button type="button" ref="authButton" class="primary authorize" @click="authorize">
+            浏览器授权<ExternalLink :size="13" />
+          </button>
+          <span>{{ mode === 'anonymous' ? '获取 8 位授权码' : '授权后将替换当前令牌' }} · {{ local ? '令牌保存到本机' : '令牌仅本次使用' }}</span>
+        </div>
+        <div class="row">
+          <strong>个人访问令牌</strong>
+          <button type="button" class="token-link" :disabled="confirming" @click="createToken">
+            创建令牌<ExternalLink :size="13" />
+          </button>
+          <span class="trailing">{{ labels[mode] }}</span>
+        </div>
+        <p v-if="showHint" role="status">请在 GitHub 核对账号，保留公开仓库只读权限。生成后复制令牌，粘贴到下方并保存。</p>
         <input ref="password" type="password" aria-label="GitHub 个人访问令牌" autocomplete="off" spellcheck="false"
           maxlength="2560" :placeholder="mode === 'anonymous' ? '输入令牌，可选' : '••••••••   输入新令牌可替换'" @input="change" />
         <div class="row">
@@ -117,6 +175,8 @@ async function save(clear: boolean) {
           <button class="secondary clear" @click="save(true)">确认清除</button>
         </div>
       </fieldset>
+      <GithubDeviceDialog v-if="login" :local="local" @success="finishLogin" @failed="finishLogin(undefined, $event)" />
+      <p v-else-if="notice" role="status" class="ok">{{ notice }}</p>
       <section>
         <div class="row">
           <strong>{{ dirty ? '新令牌检测 · 尚未保存' : '连接与权限' }}</strong>
@@ -148,6 +208,10 @@ async function save(clear: boolean) {
 p, span, label { color: var(--muted); line-height: 1.65; }
 fieldset, section { min-width: 0; margin: 0; border-radius: 12px; border: 1px solid var(--border); background: var(--card); padding: 16px; display: grid; gap: 12px; }
 strong { font-size: var(--font-body); }
+.token-link { color: var(--accent); font-size: var(--font-caption); gap: 4px; padding: 4px; }
+.token-link:hover { text-decoration: underline; }
+.authorize { font-weight: 600; }
+fieldset { grid-template-columns: minmax(0, 1fr); }
 .row, label, .line { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .line { padding: 10px 0; border-top: 1px solid var(--border); justify-content: space-between; }
 .line span, .warn { color: var(--warning); }

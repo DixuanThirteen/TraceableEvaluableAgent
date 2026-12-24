@@ -5,7 +5,7 @@ import AnswerText from '../src/components/AnswerText.vue'
 import App from '../src/App.vue'
 import QueryResult from '../src/components/QueryResult.vue'
 import ExecutionDetails from '../src/components/ExecutionDetails.vue'
-import type { Task } from '../src/query'
+import { taskState, type Task } from '../src/query'
 
 // 通过服务端渲染检查初始标记和文本转义，挂载后的桌面交互另行验收。
 const invoke = vi.hoisted(() => vi.fn())
@@ -32,6 +32,9 @@ it('keeps one chat workspace with the attachment picker and read-only task histo
     expect(html).toContain('新聊天')
     expect(html).toContain('历史会话')
     expect(html).toContain('查询记录')
+    expect(html).toContain('内置工具')
+    expect(html).toContain('只读模式')
+    expect(html).toContain('完整模式')
     expect(html).toContain('添加 PR')
     expect(html.match(/<form\b/g)).toHaveLength(1)
     expect(html).not.toContain('PR 查询')
@@ -100,4 +103,22 @@ it('replays a saved discussion with an escaped body and a verified GitHub permal
   expect(html).toContain('&lt;script&gt;unsafe&lt;/script&gt;')
   expect(html).toContain('href="' + url + '#issuecomment-222"')
   expect(invoke).not.toHaveBeenCalled()
+})
+
+
+it.each(['failed', 'pending', 'succeeded', 'delivered'])('separates receipt visibility from success for %s', async status => {
+  const receipt = { type: 'receipt', repository: 'owner/repo', id: 'one', status, target: 'owner/repo#7' }
+  const task: Task = {
+    id: 'one', repository: 'Owner/Repo', question: 'PR #7', status: 'failed', detail: '执行失败',
+    started_at: '2026-12-18T09:00:00Z', elapsed_ms: 4,
+    events: [{ kind: 'evidence', payload: receipt, elapsed_ms: 1 }],
+  }
+  const partial = ['succeeded', 'delivered'].includes(status)
+  expect(taskState(task).partial).toBe(partial)
+  const html = await renderToString(h(QueryResult, { task }))
+  expect(html).toContain('投递回执')
+  expect(html.includes('部分成功')).toBe(partial)
+  task.repository = 'other/repo'
+  expect(taskState(task).partial).toBe(false)
+  expect(await renderToString(h(QueryResult, { task }))).not.toContain('投递回执')
 })
