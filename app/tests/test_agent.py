@@ -4,11 +4,13 @@ import asyncio
 import json
 from contextlib import asynccontextmanager
 from dataclasses import replace
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
 from traceable_agent import agent
+from traceable_agent.catalog import PR_TOOLS
 from traceable_agent.history import History
 from traceable_agent.model_config import resolve_model_config
 from traceable_agent.validation import TOOL_RESULTS
@@ -48,14 +50,21 @@ def services(monkeypatch):
     monkeypatch.setenv("LLM_MODEL", "mock-model")
 
     @asynccontextmanager
-    async def connect(config, github_token):
-        yield None, None, [{"function": {"name": name}} for name in TOOL_RESULTS]
+    async def connect(config, github_token, *, full=False):
+        yield None, SimpleNamespace(
+            modules=[], recheck=AsyncMock(), tools={t.name: t for t in PR_TOOLS}
+        ), [{"function": {"name": name}} for name in TOOL_RESULTS]
 
     complete = AsyncMock()
     files = AsyncMock(return_value={"files": []})
     monkeypatch.setattr(agent, "connect", connect)
     monkeypatch.setattr(agent, "complete", complete)
-    monkeypatch.setattr(agent, "call_tool", files)
+
+    async def checked_call(session, name, arguments, *, before_call):
+        before_call()
+        return await files(session, name, arguments)
+
+    monkeypatch.setattr(agent, "call_tool", checked_call)
     return complete, files
 
 
@@ -328,3 +337,47 @@ def test_batch_cannot_exceed_remaining_budget(history, services):
     task = asyncio.run(agent.run_query(history, REPO, QUESTION))
     assert "2 次工具执行上限" in task["detail"]
     assert tool.await_count == 1
+
+
+@pytest.mark.parametrize(
+    "summary",
+    [
+        "目标分支为 minor，文件列表只返回了 9 个文件中的 7 个，文件数为 9。",
+        "共修改 7 个文件。",
+        "文件数：7",
+    ],
+)
+def test_file_count_contradiction_replaced_with_verified_facts(
+    history, services, summary
+):
+    complete, tool = services
+    complete.side_effect = [call(name="get_pr_overview"), call(), {"content": summary}]
+    tool.side_effect = [
+        {"overview": {"base_ref": "minor", "changed_files": 9}},
+        {"files": [{}] * 9, "incomplete": False},
+    ]
+    task = asyncio.run(agent.run_query(history, REPO, "PR #42 概况和文件列表？"))
+    assert task["status"] == "succeeded"
+    assert (
+        "minor" in task["detail"]
+        and "9 个文件" in task["detail"]
+        and "7" not in task["detail"]
+    )
+    assert task["events"][-1]["payload"]["content"] == summary
+
+
+@pytest.mark.parametrize("incomplete,warning", [(True, "不完整"), (False, "不一致")])
+def test_total_and_received_have_distinct_meanings(incomplete, warning):
+    overview = {"base_ref": "minor", "changed_files": 9}
+    files = {"files": [{}] * 7, "incomplete": incomplete}
+    answer = agent._ground_summary(
+        "目标分支是什么？只回答分支名和文件数。", "main 7", overview, files
+    )
+    assert (
+        "minor" in answer
+        and "9 个文件" in answer
+        and "7 个" in answer
+        and warning in answer
+    )
+    accurate = "共修改 9 个文件，其中新增 2 个文件。"
+    assert agent._ground_summary("概况？", accurate, overview, files) == accurate

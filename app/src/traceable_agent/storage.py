@@ -112,10 +112,25 @@ def check_tables(db, *, version=VERSION):
     return tables
 
 
+def _restore_terminal_holds(db):
+    # 同一库版本也可能含有旧逻辑误配的回执。用部分索引避免每次启动全表扫描。
+    db.execute(
+        "CREATE INDEX IF NOT EXISTS dispatched_tasks ON events(task_id) WHERE kind='write_dispatched'"
+    )
+    rows = db.execute(
+        """SELECT DISTINCT events.task_id FROM events JOIN tasks ON tasks.id=events.task_id
+           WHERE kind='write_dispatched' AND status!='running'
+           AND NOT EXISTS(SELECT 1 FROM receipt_holds WHERE task_id=tasks.id)"""
+    ).fetchall()
+    restore_holds(db, (row[0] for row in rows))
+
+
 def initialize(db, path, schema):
     db.execute("PRAGMA foreign_keys=ON")
     db.execute("PRAGMA trusted_schema=OFF")
     if db.execute("PRAGMA user_version").fetchone()[0] == VERSION:
+        with db:
+            _restore_terminal_holds(db)
         return
     with db:
         db.execute("BEGIN IMMEDIATE")
@@ -150,14 +165,5 @@ def initialize(db, path, schema):
         if db.execute("PRAGMA foreign_key_check").fetchone():
             raise StorageError("旧历史库存在缺失的关联记录，迁移已取消。")
         db.execute("SELECT task_id,birth_us FROM task_owners LIMIT 0")
-        restore_holds(
-            db,
-            (
-                row[0]
-                for row in db.execute(
-                    """SELECT DISTINCT task_id FROM events JOIN tasks ON tasks.id=events.task_id
-               WHERE kind='write_dispatched' AND status!='running'"""
-                )
-            ),
-        )
+        _restore_terminal_holds(db)
         db.execute(f"PRAGMA user_version={VERSION}")

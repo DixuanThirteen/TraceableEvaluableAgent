@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, useTemplateRef, watch } from 'vue'
+import { computed, nextTick, ref, useTemplateRef, watch, type ObjectDirective } from 'vue'
 import { Archive, ArchiveRestore, Pencil, Pin, PinOff, RefreshCw, Search, SlidersHorizontal, Trash2, X } from '@lucide/vue'
 import type { Chats } from '../useChats'
 import { formatTime, statusLabel } from '../query'
@@ -7,6 +7,26 @@ import { matches, type Operation, type Thread } from '../threads'
 
 const props = defineProps<{ chat: Chats; viewing?: string }>()
 const emit = defineEmits<{ open: [id: string] }>()
+
+// 只遮罩溢出的文字。实际可用宽度还会随置顶图标、草稿标记和字体大小变化。
+function measureTitle(el: HTMLElement) {
+  el.classList.toggle('faded', el.scrollWidth > el.clientWidth)
+}
+let observer: ResizeObserver | undefined
+const vFade: ObjectDirective<HTMLElement, string> = {
+  mounted(el) {
+    observer ??= new ResizeObserver(entries => {
+      for (const entry of entries) measureTitle(entry.target as HTMLElement)
+    })
+    observer.observe(el)
+    measureTitle(el)
+  },
+  updated(el, { value, oldValue }) {
+    if (value !== oldValue) measureTitle(el)
+  },
+  unmounted(el) { observer?.unobserve(el) },
+}
+
 const search = ref('')
 const filters = ref(false)
 const archived = ref(false)
@@ -134,7 +154,7 @@ async function change(operation: Operation, value: boolean | string) {
     <p v-else-if="!rows.length && !unsent.length" class="muted">{{ search || filtered ? '没有匹配的会话' : archived ? '暂无归档' : '还没有历史会话' }}</p>
     <div class="history-list" @scroll="closeMenu">
       <button v-for="entry in unsent" :key="entry.id" class="open-thread" :disabled="chat.busy" @click="emit('open', entry.id)">
-        <span class="draft">草稿</span><span class="history-question">{{ entry.text }}</span>
+        <span class="draft">草稿</span><span v-fade="entry.text" class="history-question">{{ entry.text }}</span>
       </button>
       <button v-for="row in rows" :key="row.id" class="thread open-thread" :disabled="chat.loading || chat.changing"
         :aria-current="(viewing || chat.id) === row.id" aria-haspopup="menu" :aria-expanded="expanded && current?.id === row.id"
@@ -142,7 +162,7 @@ async function change(operation: Operation, value: boolean | string) {
         @contextmenu.prevent="manage(row, $event)" @keydown.shift.f10.prevent="manage(row, $event)">
         <Pin v-if="row.pinned" :size="13" aria-label="已置顶" class="muted" />
         <span v-if="chat.drafts.has(row.id)" class="draft">草稿</span>
-        <span class="history-question">{{ row.title }}</span>
+        <span v-fade="row.title" class="history-question">{{ row.title }}</span>
       </button>
     </div>
     <div ref="menu" popover="auto" class="actions" role="menu" aria-label="管理会话"
@@ -199,7 +219,8 @@ select:first-child { grid-column: 1 / -1; }
   border-radius: calc(.5lh + 4px * var(--density));
   corner-shape: superellipse(1.5);
 }
-.history-question { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.history-question { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: clip; }
+.history-question.faded { mask-image: linear-gradient(to right, #000 max(0px, 100% - 3em), transparent); }
 .draft { color: var(--accent); font-size: var(--font-caption); }
 .open-thread:hover, .thread[aria-expanded=true] { background: var(--hover); }
 .thread[aria-current=true] { background: var(--selected); color: var(--strong); }

@@ -12,6 +12,7 @@ export function useQueries() {
   const steps = shallowRef<Progress[]>([])
   const deadline = ref(0)
   const confirmTools = ref(false)
+  const full = ref(false)
   const responding = ref(false)
   let revision = 0
 
@@ -34,16 +35,24 @@ export function useQueries() {
       const onProgress = new Channel<Progress>(message => {
         if (version !== revision || !running.value) return
         progress.value = message
-        if (message.kind !== 'started') steps.value = [...steps.value, message]
+        if (message.kind !== 'started') {
+          // 进度回看只需步骤和预算。一次性标识和写入正文仅留在当前交互。
+          const step = message.budget?.ticket == null ? message : {
+            ...message, budget: { ...message.budget, ticket: null, write: undefined },
+          }
+          steps.value = [...steps.value, step]
+        }
         if (message.budget) deadline.value = performance.now() + message.budget.milliseconds
         responding.value = false
       })
       return await invoke<Task>('query_pr', {
         threadId, repository, prNumber: attachment.number, question, thinking, modelRevision, onProgress,
         ...(attachment.parentId ? { parentId: attachment.parentId } : {}),
+        ...(full.value ? { full: true } : {}),
         ...(confirmTools.value ? { confirmTools: true } : {}),
       })
     } finally {
+      if (steps.value.at(-1)?.kind === 'awaiting_confirmation') progress.value = null
       running.value = cancelling.value = responding.value = false
     }
   }
@@ -63,10 +72,11 @@ export function useQueries() {
     }
   }
 
-  async function decide(approve: boolean, number: number) {
+  async function decide(approve: boolean, number?: number) {
     const step = progress.value
     const ticket = step?.budget?.ticket
     if (!running.value || cancelling.value || responding.value || ticket == null) return
+    if (step?.budget?.write && approve && (!full.value || performance.now() >= deadline.value)) return
     responding.value = true
     try {
       await invoke('decide_query', { ticket, approve, number })
@@ -77,5 +87,5 @@ export function useQueries() {
     }
   }
 
-  return { running, cancelling, progress, steps, deadline, confirmTools, responding, submit, cancel, decide }
+  return { running, cancelling, progress, steps, deadline, full, confirmTools, responding, submit, cancel, decide }
 }

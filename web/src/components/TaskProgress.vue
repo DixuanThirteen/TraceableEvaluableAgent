@@ -39,11 +39,11 @@ async function respond(approve: boolean) {
   <section class="task-progress" aria-label="当前任务" tabindex="-1">
     <div class="line" :aria-current="chat.steps.length ? 'step' : undefined">
       <b role="status"><template v-if="chat.steps.length">第 {{ budget?.step ?? chat.steps.length }} 步 · </template>{{ chat.phase }}</b>
-      <span v-if="budget?.tool">{{ tools[budget.tool] }}</span>
+      <span v-if="budget?.tool">{{ tools[budget.tool] ?? budget.tool }}</span>
       <span v-if="budget" class="trailing">剩余 {{ budget.remaining }}/{{ budget.limit }} 次工具调用</span>
       <span v-if="budget" class="clock"><Clock3 :size="13" />{{ seconds ? seconds + ' 秒' : '等待终态' }}</span>
     </div>
-    <form v-if="budget?.ticket != null && chat.attachment" @submit.prevent="respond(true)">
+    <form v-if="budget?.ticket != null && !budget.write && chat.attachment" @submit.prevent="respond(true)">
       <p>{{ chat.attachment.repository }} #{{ chat.attachment.number }} · 确认后只读查询，结果交给 {{ chat.submittedModel || '本轮模型' }}。等待计入时限。</p>
       <label v-if="needsNumber">请补充已选 PR 编号
         <input v-model="number" class="field" inputmode="numeric" maxlength="10" placeholder="PR 编号" />

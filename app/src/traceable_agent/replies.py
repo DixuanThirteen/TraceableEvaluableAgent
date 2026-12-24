@@ -2,6 +2,8 @@
 
 import re
 
+from .validation import TOOL_RESULTS
+
 # 部分服务会把分类块嵌入正文。缺少闭合标签时，从开始标签一直匹配到结尾。
 _BLOCK = re.compile(
     r"<ds_safety\b[^>]*>.*?(?:</ds_safety\s*>|\Z)", re.IGNORECASE | re.DOTALL
@@ -68,6 +70,23 @@ def public_message(message: dict) -> dict:
     visible = {
         key: value for key, value in message.items() if key not in _INTERNAL_FIELDS
     }
+    # 写入正文仅供当次审批和执行，模型回合中的嵌套参数不能成为另一份存档。
+    if isinstance(visible.get("tool_calls"), list):
+        calls = []
+        for call in visible["tool_calls"]:
+            fn = call.get("function") if isinstance(call, dict) else None
+            if isinstance(fn, dict) and (
+                not isinstance(fn.get("name"), str) or fn["name"] not in TOOL_RESULTS
+            ):
+                # 同一轮的自然语言可能逐字回显待审批正文。
+                visible.pop("content", None)
+                call = {
+                    "id": call.get("id"),
+                    "type": "function",
+                    "function": {"name": fn.get("name"), "arguments": "[REDACTED]"},
+                }
+            calls.append(call)
+        visible["tool_calls"] = calls
     content = visible.get("content")
     if content and visible.get("role", "assistant") == "assistant":
         if not isinstance(content, str):

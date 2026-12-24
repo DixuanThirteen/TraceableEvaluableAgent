@@ -116,6 +116,40 @@ def test_unresolved_action_blocks_retry_and_deletion_in_all_terminal_states(
         assert preview(h, "audit")["count"] == 0
 
 
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"name": "wrong"},
+        {"repository": "other/repo"},
+        {"target": "owner/repo#2"},
+        {"id": "other"},
+        {"name": None},
+    ],
+)
+def test_mismatched_receipt_holds_on_finish_reopen_and_import(tmp_path, change):
+    path = tmp_path / "source.db"
+    with History(path) as h:
+        task = start(h, "t")
+        info = {"id": "one", "target": "owner/repo#1", "name": "simulate_note"}
+        h.event(task, "validated", {"repository": "Owner/Repo", "pr_number": 1}, 1)
+        h.event(task, "write_dispatched", info, 1)
+        receipt = dict(
+            info, type="receipt", repository="owner/repo", status="succeeded"
+        )
+        h.event(task, "evidence", {**receipt, **change}, 1)
+        h.finish(task, "interrupted", "中断", 1)
+        assert h.get(task)["needs_receipt"]
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("DELETE FROM receipt_holds")
+    with History(tmp_path / "imported.db") as dest:
+        merge(dest, path)
+        assert dest.get(task)["needs_receipt"]
+    with History(path) as h:
+        assert h.recent()[0]["needs_receipt"]
+        with pytest.raises(ThreadError, match="核对回执"):
+            h.start("owner/repo", "PR #1", thread_id="t", parent_id=task)
+
+
 @pytest.mark.parametrize("result", ["succeeded", "failed", "delivered"])
 def test_matching_final_receipt_allows_retry_and_preserves_original_status(
     tmp_path, result
@@ -128,6 +162,7 @@ def test_matching_final_receipt_allows_retry_and_preserves_original_status(
             h.event(task, "evidence", {**info, "type": "receipt", "status": result}, 2)
         h.finish(task, "timeout", "timeout", 3)
         assert "needs_receipt" not in h.get(task)
+        assert bool(h.recent()[0].get("has_result")) == (result != "failed")
         assert h.get(task)["status"] == "timeout"
         child = h.start("owner/repo", "PR #1", thread_id="t", parent_id=task)
         assert h.get(child)["parent_id"] == task

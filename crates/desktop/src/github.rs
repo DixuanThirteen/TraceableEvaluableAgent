@@ -1,4 +1,5 @@
 //! GitHub 独立凭据。令牌只交给固定 GitHub HTTP 客户端和当前 PR 子进程。
+pub(crate) mod login;
 use crate::credentials::{Vault, WindowsVault};
 use serde::Serialize;
 use std::sync::Mutex;
@@ -8,6 +9,7 @@ use traceable_mcp_server::GitHub;
 pub(crate) struct Access {
     vault: Box<dyn Vault>,
     session: Mutex<Option<String>>,
+    login: login::Pending,
 }
 
 #[derive(Serialize)]
@@ -31,6 +33,7 @@ impl Default for Access {
         Self {
             vault: Box::new(WindowsVault),
             session: Mutex::default(),
+            login: login::Pending::default(),
         }
     }
 }
@@ -80,9 +83,19 @@ impl Access {
     }
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Settings {
+    mode: Mode,
+    device_flow: bool,
+}
+
 #[tauri::command]
-pub(crate) fn get_github_settings(access: State<'_, Access>) -> Result<Mode, String> {
-    access.current().map(|(mode, _)| mode)
+pub(crate) fn get_github_settings(access: State<'_, Access>) -> Result<Settings, String> {
+    Ok(Settings {
+        mode: access.current()?.0,
+        device_flow: login::client_id().is_some(),
+    })
 }
 
 #[tauri::command]
@@ -91,6 +104,7 @@ pub(crate) fn save_github_token(
     token: Option<String>,
     local: bool,
 ) -> Result<Mode, String> {
+    access.login.cancel(None);
     access.save(token, local)
 }
 
@@ -122,7 +136,7 @@ mod tests {
     use super::*;
 
     #[derive(Default)]
-    struct MockVault(Mutex<Option<String>>);
+    pub(super) struct MockVault(Mutex<Option<String>>);
     impl Vault for MockVault {
         fn get(&self, name: &str) -> Result<Option<String>, String> {
             assert_eq!(name, target());
@@ -145,6 +159,7 @@ mod tests {
         let access = Access {
             vault: Box::new(MockVault::default()),
             session: Mutex::default(),
+            login: login::Pending::default(),
         };
         assert!(matches!(access.current().unwrap(), (Mode::Anonymous, None)));
         access.save(Some("local-key".into()), true).unwrap();

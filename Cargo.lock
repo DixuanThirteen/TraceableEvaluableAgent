@@ -4024,8 +4024,9 @@ checksum = "8df9b6e13f2d32c91b9bd719c00d1958837bc7dec474d94952798cc8e69eeec3"
 
 [[package]]
 name = "traceable-desktop"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
+ "form_urlencoded",
  "reqwest",
  "serde",
  "serde_json",
@@ -4041,7 +4042,7 @@ dependencies = [
 
 [[package]]
 name = "traceable-mcp-server"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "jiff 1.1.1",
  "reqwest",

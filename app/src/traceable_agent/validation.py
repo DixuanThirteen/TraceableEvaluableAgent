@@ -4,12 +4,10 @@ import json
 import re
 from datetime import datetime
 
+from .catalog import PR_TOOLS
+
 MAX_PR_NUMBER = 2_147_483_647
-TOOL_RESULTS = {
-    "get_pr_overview": "overview",
-    "list_pr_files": "files",
-    "list_pr_comments": "comments",
-}
+TOOL_RESULTS = {tool.name: tool.result for tool in PR_TOOLS}
 
 
 _FILE_STATUSES = {

@@ -287,7 +287,7 @@ export function useChats(settings?: ModelSettings) {
     id, threads, turns, replayCount, draft, attachment, pending, busy, loading, error, listError, phase,
     thinking, resetThinking: () => overrides.clear(), preflight, canUseDefault, retryable, useDefault,
     running: pr.running, cancelling: pr.cancelling, cancel, refresh, open, send, forget,
-    progress: pr.progress, steps: pr.steps, deadline: pr.deadline, confirmTools: pr.confirmTools, submittedModel,
+    progress: pr.progress, steps: pr.steps, deadline: pr.deadline, full: pr.full, confirmTools: pr.confirmTools, submittedModel,
     responding: pr.responding, decide: pr.decide,
   })
 }

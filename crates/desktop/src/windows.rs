@@ -43,7 +43,7 @@ pub fn supervise(child: &Child) -> Result<OwnedHandle, String> {
 
 pub fn open(url: &str) -> Result<(), String> {
     let file: Vec<_> = url.encode_utf16().chain([0]).collect();
-    // SAFETY: 调用方已按 GitHub PR 格式构造链接。以 NUL 结尾的 UTF-16 缓冲区
+    // SAFETY: 调用方只传入固定 GitHub 地址或已验证的 PR 链接。以 NUL 结尾的 UTF-16 缓冲区
     // 在调用期间有效，额外参数和工作目录均传空指针。
     let result = unsafe {
         ShellExecuteW(

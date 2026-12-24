@@ -187,7 +187,7 @@ function handleEnter(event: KeyboardEvent) {
           <button type="button" class="plus-button" title="选择仓库与对象" aria-label="添加 PR 或其他对象" :disabled="chat.busy" @click="picker?.show()">
             <Plus :size="19" />
           </button>
-          <span class="access" title="仅可读取公开仓库，不允许外部写入">只读</span>
+          <span class="access" :title="chat.full ? '每项写入均需单独批准' : '仅可读取公开仓库，不允许外部写入'">{{ chat.full ? '完整' : '只读' }}</span>
           <span class="keyboard-hint">Shift + Enter 换行</span>
           <ThinkingPicker v-if="model" :model="model" :value="chat.thinking ?? defaultThinking"
             :capabilities="capabilities" :generation="generation" :with-tools="!!chat.attachment"

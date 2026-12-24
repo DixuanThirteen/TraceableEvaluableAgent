@@ -30,7 +30,7 @@ pub enum Signal {
     Decide {
         ticket: u64,
         approve: bool,
-        number: i32,
+        number: Option<i32>,
     },
     Cancel,
     Close,
@@ -80,6 +80,16 @@ struct Budget {
     milliseconds: u64,
     tool: Option<String>,
     ticket: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    write: Option<WritePreview>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct WritePreview {
+    reason: String,
+    target: String,
+    content: String,
+    impact: String,
 }
 
 #[derive(Deserialize)]
@@ -555,6 +565,72 @@ desktop.main(Path(":memory:"))
 
     #[tokio::test]
     #[ignore = "requires uv sync --locked in app"]
+    async fn write_approval_through_real_pipes() {
+        let script = r#"
+import sys
+from pathlib import Path
+sys.path.insert(0,sys.argv[1])
+from fixture_mcp import fixture_service
+from traceable_agent import agent,desktop,services
+services.BUILTINS=(fixture_service(),)
+async def offline(client,request,call):
+    if len(request["messages"]) > 2:
+        return {"content":"done"}
+    return {"role":"assistant","tool_calls":[{"id":"call","type":"function","function":{
+        "name":"simulate_note","arguments":'{"pr_number":42,"content":"preview-only"}'}}]}
+agent.complete=offline
+desktop.main(Path(":memory:"))
+"#;
+        for (choice, expected) in [
+            (Some(true), "succeeded"),
+            (Some(false), "cancelled"),
+            (None, "interrupted"),
+        ] {
+            let queries = Queries::default();
+            let task = exchange(
+                piped(python()).args(["-c",script]).arg(workspace().join("app/tests")),
+                json!({"action":"query","repository":"foo/bar","question":"PR #42",
+                    "interactive":true,"full":true,"model_config":{"model":"mock","api_key":"test-secret",
+                    "base_url":"https://mock.test","api_type":"chat_completions","thinking":"default"}}),
+                Some((&queries, Instant::now())),
+                Duration::from_secs(30),
+                |progress| {
+                    let budget=progress.budget.unwrap();
+                    if let Some(ticket)=budget.ticket {
+                        assert_eq!(progress.kind,"awaiting_confirmation");
+                        let write=budget.write.unwrap();
+                        assert_eq!(write.target,"foo/bar#42");
+                        assert_eq!(write.content,"preview-only");
+                        assert!(!write.reason.is_empty() && !write.impact.is_empty());
+                        let signal=match choice {
+                            Some(approve)=>Signal::Decide{ticket,approve,number:None},
+                            None=>Signal::Close,
+                        };
+                        queries.signal(signal).unwrap();
+                    }
+                    Ok(())
+                },
+            ).await.unwrap();
+            assert_eq!(task["status"], expected, "{}", task["detail"]);
+            for kind in ["write_dispatched", "evidence"] {
+                assert_eq!(
+                    task["events"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .filter(|e| e["kind"] == kind)
+                        .count(),
+                    usize::from(choice == Some(true))
+                );
+            }
+            for hidden in ["test-secret", "ticket", "signature", "preview-only"] {
+                assert!(!task.to_string().contains(hidden));
+            }
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires uv sync --locked in app"]
     async fn interactive_decisions_match_saved_steps() {
         // 替换联网部分，使用真实的双向控制管道、确认逻辑与事件记录。
         let script = r#"
@@ -588,7 +664,7 @@ desktop.main(Path(":memory:"))
                         .signal(Signal::Decide {
                             ticket,
                             approve,
-                            number: 42,
+                            number: Some(42),
                         })
                         .unwrap();
                 }

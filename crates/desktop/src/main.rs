@@ -117,6 +117,7 @@ async fn query_pr(
     thread_id: Option<String>,
     parent_id: Option<String>,
     confirm_tools: Option<bool>,
+    full: Option<bool>,
     model_revision: String,
     thinking: Option<Thinking>,
     on_progress: Channel<Progress>,
@@ -130,7 +131,7 @@ async fn query_pr(
     let request = json!({
         "action":"query", "repository":repository, "thread_id":thread_id, "github_token":access.token()?,
         "prompt":question, "question":agent_question(pr_number, &question)?, "parent_id":parent_id,
-        "interactive":true, "confirm_tools":confirm_tools.unwrap_or(false)
+        "interactive":true, "full":full.unwrap_or(false), "confirm_tools":confirm_tools.unwrap_or(false)
     });
     let config = models
         .snapshot_for(&model_revision)?
@@ -154,7 +155,7 @@ fn decide_query(
     queries: State<'_, Queries>,
     ticket: u64,
     approve: bool,
-    number: i32,
+    number: Option<i32>,
 ) -> Result<(), String> {
     queries.signal(Signal::Decide {
         ticket,
@@ -177,8 +178,10 @@ async fn pr_file_diff(
 }
 
 #[tauri::command]
-async fn pr_tools(agent: State<'_, Agent>) -> Result<Value, String> {
-    agent.read(json!({"action":"pr_tools"})).await
+async fn tool_catalog(agent: State<'_, Agent>, full: bool) -> Result<Value, String> {
+    agent
+        .read(json!({"action":"tool_catalog", "full": full}))
+        .await
 }
 
 #[tauri::command]
@@ -276,6 +279,10 @@ fn main() {
             models::list_model_ids,
             models::check_model_connection,
             github::get_github_settings,
+            github::login::open_github_token_page,
+            github::login::authorize_github,
+            github::login::open_github_device_page,
+            github::login::cancel_github_login,
             github::save_github_token,
             github::check_github_connection,
             ask_llm,
@@ -289,7 +296,7 @@ fn main() {
             cancel_query,
             decide_query,
             pr_file_diff,
-            pr_tools,
+            tool_catalog,
             query_history,
             query_detail,
             list_pull_requests,
