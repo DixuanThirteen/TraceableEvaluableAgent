@@ -12,6 +12,7 @@ from . import recovery, storage, threads
 from .model_config import redact_text
 from .replies import public_event, visible_reply
 from .runtime import runtime_path
+from .validation import history_results
 
 DEFAULT_DATABASE = (
     runtime_path("TRACEABLE_AGENT_DATA_DIR", "data/local") / "history.sqlite3"
@@ -425,7 +426,7 @@ class History:
             "SELECT kind, payload, elapsed_ms FROM events WHERE task_id = ? ORDER BY id",
             (task_id,),
         )
-        return {
+        task = {
             **_task(row),
             "events": [
                 {
@@ -436,3 +437,24 @@ class History:
                 for kind, payload, elapsed in events
             ],
         }
+        # 核验结果仅随本次读取返回，不能将历史中自带的标志当作可信来源。
+        steps = task["events"]
+        if (
+            steps
+            and steps[0]["kind"] == "validated"
+            and isinstance(steps[0]["payload"], dict)
+            and "target" in steps[0]["payload"]
+        ):
+            target = steps[0]["payload"]["target"]
+            try:
+                history_results(
+                    task["repository"],
+                    task["question"],
+                    ((step["kind"], step["payload"]) for step in steps),
+                    status=task["status"],
+                )
+            except (ValueError, KeyError, TypeError):
+                task["invalidEvidence"] = True
+            else:
+                task["target"] = target
+        return task

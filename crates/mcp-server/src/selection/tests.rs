@@ -265,3 +265,33 @@ fn rejects_unsafe_paths_and_bad_ids() {
     assert!(number("0").is_err());
     assert!(sha(&json!("short")).is_err());
 }
+
+#[tokio::test]
+async fn query_does_not_prefetch_an_issue_or_search_before_approval() {
+    let git = mock_sequence(vec![]);
+    for (kind, value) in [("repository", ""), ("issue", "12038")] {
+        assert_eq!(
+            git.query_selection(choose(kind, value), "Demo/App")
+                .await
+                .unwrap(),
+            json!({"kind":kind,"value":value,"repository":"Demo/App"})
+        );
+    }
+    for (kind, value) in [
+        ("run", "3"),
+        ("repository", "x"),
+        ("issue", "2147483648"),
+        ("issue", "01"),
+    ] {
+        assert!(
+            git.query_selection(choose(kind, value), "Demo/App")
+                .await
+                .is_err()
+        );
+    }
+    assert!(
+        git.query_selection(choose("issue", "2"), "other/repo")
+            .await
+            .is_err()
+    );
+}

@@ -39,7 +39,7 @@ onMounted(() => load())
         :newer="records.some(record => record.parent_id === selected?.id && record.status === 'succeeded')" />
     </div>
     <div v-show="!id && !loading && !error" class="archive-body" aria-label="本机查询记录">
-      <p v-if="!records.length" class="notice">还没有查询记录。请在聊天中添加 PR 并发送问题。</p>
+      <p v-if="!records.length" class="notice">还没有查询记录。请在聊天中绑定仓库或添加对象后提问。</p>
       <button v-for="record in records" :key="record.id" class="record" @click="openRecord($event, record.id)">
         <span class="record-copy">
           <span class="history-question" :title="record.question">{{ record.question }}</span>

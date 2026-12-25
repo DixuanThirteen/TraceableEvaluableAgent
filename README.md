@@ -1,10 +1,12 @@
 # TraceableEvaluableAgent
 
-**用自然语言查询 GitHub PR，从回答追溯到原始证据。**
+**从 GitHub Issue 追到 PR 和提交，用原始记录核对每个结论。**
 
 TraceableEvaluableAgent 是一款面向公开 GitHub 仓库的 AI 助手，提供 Windows 桌面端和命令行。你可以用它了解一次拉取请求（Pull Request，简称 PR）改了什么，也可以复查模型查了哪些数据、用了多长时间，以及回答是否与查询结果一致。
 
-[下载 Windows 版](https://github.com/DixuanThirteen/TraceableEvaluableAgent/releases/latest) · [使用指南](docs/使用指南.md)
+[下载 Windows 版](https://github.com/DixuanThirteen/TraceableEvaluableAgent/releases/latest) · [使用指南](docs/使用指南.md) · [代码仓库服务验收](docs/development/代码仓库服务验收.md)
+
+**v0.2.0 开发版**提供 7 个只读仓库工具。在桌面端点击 **＋**，绑定公开仓库或选定对象后直接提问。模型可自动查询 PR、搜索工作项、读取 Issue、查看提交和路径历史。[查看桌面提问示例](docs/使用指南.md#在桌面端使用七个仓库工具)。命令行问答仍面向单个 PR。[v0.1.5 安装包](https://github.com/DixuanThirteen/TraceableEvaluableAgent/releases/tag/v0.1.5)包含原有的 3 个 PR 工具。
 
 ## 一次 PR 查询
 
@@ -18,19 +20,30 @@ TraceableEvaluableAgent 是一款面向公开 GitHub 仓库的 AI 助手，提�
 
 *两张截图均来自 v0.1.5 桌面界面，仓库、会话和查询结果使用示例数据。*
 
-## 可以查什么
+## 七个只读仓库工具
 
-| 你想了解 | 可以这样问 | 可核对的内容 |
+| 想解决的问题 | 工具 | 可核对的证据 |
 | --- | --- | --- |
-| PR 概况 | 谁提交了这个 PR？什么时候合并的？ | 作者、状态、来源和目标分支、合并人、时间及改动统计 |
-| 文件变更 | 哪些文件是新增的？哪些改了名字？ | 文件路径、变更类型、重命名前的路径，以及按需加载的当前差异 |
-| 主讨论区 | 谁参与了讨论？大家提出了哪些建议？ | 评论作者、时间、正文和 GitHub 原文链接 |
+| PR 从哪个分支合入？ | `get_pr_overview` | 标题、说明、合并状态、来源和目标分支及两端 SHA |
+| 哪些目录改动最多？ | `list_pr_files` | 路径、旧路径、增删行数、差异片段和本页目录统计 |
+| 谁批准了 PR？哪些代码行有讨论？ | `list_pr_comments` | 分别查询主讨论、评审和行内讨论，定位原文和行号 |
+| 有哪些待处理的问题？ | `search_work_items` | 按类型、状态、作者、标签、关键词及创建时间筛选 Issue 和 PR |
+| 哪个 PR 引用了这条 Issue？ | `get_issue` | 正文、标签、经办人、讨论和时间线中的明确关联 |
+| 某次提交改了什么？ | `get_commit` | 完整 SHA、作者、说明、父提交和变更路径 |
+| 谁熟悉这个文件？ | `list_path_commits` | 固定版本和路径，依据历史提交列出贡献者和评审候选人 |
 
-当前三个内置工具只读取公开仓库数据，不会修改仓库。文件列表最多返回前 100 项，主讨论区最多返回前 50 条评论，不包含代码行评论和评审结论。
+### 从一条 Issue 核对评审人
+
+以 [cli/cli 的 Issue #15390](https://github.com/cli/cli/issues/15390) 为例，时间线指向 [PR #15407](https://github.com/cli/cli/pull/15407)。两个变更文件都在 `pkg/cmd/auth/shared/gitcredentials` 目录下。
+
+- **谁实际批准了 PR？** [评审原文](https://github.com/cli/cli/pull/15407#pullrequestreview-6444708084)显示批准人是 `BagToad`。
+- **还有谁熟悉相关代码？** 在 PR 的目标版本上查 `helper_config.go`，可以找到 `williammartin` 的[历史提交](https://github.com/cli/cli/commit/e07a26d81cc879f27690a0a431d16833564cd1bf)。这条记录支持把他列为评审候选人。
+
+[复制示例，逐步复查这条证据链](docs/使用指南.md#从-issue-追到变更和评审人)。直接调用仓库服务无需配置模型，也不会修改 GitHub 数据。
 
 ## 如何核对回答
 
-结果卡把模型生成的**回答摘要**和工具返回的**已核对事实**分开展示。点击事实旁的「来源」，可以定位到提供这条证据的执行步骤。
+结果卡把模型生成的**回答摘要**和工具返回的证据分开展示。点击「来源」或带步骤编号的「定位」按钮，可核对原始工具结果。
 
 以刚才的文件重命名为例，可以在执行记录中核对两件事。
 

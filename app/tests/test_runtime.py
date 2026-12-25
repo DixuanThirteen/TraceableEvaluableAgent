@@ -59,5 +59,5 @@ desktop.main()
     )
     catalog = json.loads(reply.stdout)
     assert catalog["type"] == "result", catalog
-    assert len(catalog["data"]) == 3
+    assert len(catalog["data"]) == 7
     assert (data / "history.sqlite3").is_file()

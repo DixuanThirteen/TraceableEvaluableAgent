@@ -33,12 +33,15 @@ class Tool:
     # 返回当前权限版本。缺少权限或无法确认时返回 None。
     permission: Callable[[str], str | None] | None = None
 
+    fields: dict | None = None
+    sample: dict | None = None
+
     @property
     def read_only(self):
         return not self.impact
 
     def schema(self, *, model=False):
-        fields = PR_FIELDS.copy()
+        fields = (self.fields or PR_FIELDS).copy()
         if model:
             del fields["repository"]
         if not self.read_only:
@@ -46,7 +49,9 @@ class Tool:
         return {
             "type": "object",
             "properties": fields,
-            "required": list(fields),
+            "required": [
+                name for name, field in fields.items() if "default" not in field
+            ],
             "additionalProperties": False,
         }
 
@@ -60,41 +65,144 @@ class Tool:
             },
         }
 
-    def entry(self):
-        params = PR_EXAMPLE.copy()
+    def entry(self, version=None):
+        params = (self.sample or PR_EXAMPLE).copy()
         if not self.read_only:
             params["content"] = self.example
-        return {
+        entry = {
             "name": self.name,
             "label": self.label,
             "description": self.description,
             "example": self.example,
             "parameters": params,
             "readOnly": self.read_only,
+            "inputSchema": self.schema(),
+            "result": self.result,
+            "version": version,
         }
+        if self in REPO_TOOLS:
+            entry.update(
+                idempotent=True,
+                errorCodes=[-32602, 401, 403, 404, 409, 422, 429, "5xx"],
+                retry="不自动重试。超时、网络中断或服务端故障可重查，限流时等待额度恢复。",
+            )
+        return entry
 
 
+def page(maximum=10000, default=1):
+    return {
+        "type": "integer",
+        "format": "int32",
+        "minimum": 1,
+        "maximum": maximum,
+        "default": default,
+    }
+
+
+def choices(*values):
+    return {"type": "string", "enum": list(values), "default": values[0]}
+
+
+REPOSITORY = {"repository": PR_FIELDS["repository"]}
+RANGE = {key: {"type": "string", "default": ""} for key in ("since", "until")}
+PATH = {"type": "string", "minLength": 1, "maxLength": 1024}
 PR_TOOLS = (
     Tool(
         "get_pr_overview",
         "PR 概况",
-        "查询公开 GitHub PR 的标题、描述、作者、草稿与合并状态、分支、时间以及提交、改动和评论数量。",
+        "查询公开 GitHub PR 的标题、描述、作者、草稿与合并状态、分支及 head/base SHA、时间以及提交、改动和评论数量。",
         "来源分支和目标分支分别是什么？已经合并了吗？",
         "overview",
     ),
     Tool(
         "list_pr_files",
         "变更文件",
-        "查询 PR 的变更文件、改动类型和重命名前的路径，最多返回前 100 个文件。",
+        "查询 PR 的变更文件、重命名前的路径、增删行数、受限差异和目录统计。每页 100 个文件。",
         "改了哪些文件？有没有重命名？",
         "files",
+        fields={**PR_FIELDS, "page": page(30)},
     ),
     Tool(
         "list_pr_comments",
-        "主讨论区",
-        "查询 PR 主讨论区的评论、作者、时间和原文链接，最多前 50 条。不含代码行评论或评审结论。",
+        "PR 讨论与评审",
+        "按 scope 查询 PR 主讨论区 discussion（默认）、评审及结论 reviews 或行内讨论 inline。每页 50 条，保留作者、时间和原文链接。",
         "谁参与了讨论？主要意见有哪些？",
         "comments",
+        fields={
+            **PR_FIELDS,
+            "scope": choices("discussion", "reviews", "inline"),
+            "page": page(),
+        },
+    ),
+)
+
+REPO_TOOLS = PR_TOOLS + (
+    Tool(
+        "search_work_items",
+        "搜索 Issue 和 PR",
+        "按类型、状态、作者、标签、关键词、检索范围和创建时间筛选当前仓库的工作项，每页 20 条。",
+        "有哪些尚未关闭且标记为 bug 的 Issue？",
+        "items",
+        fields={
+            **REPOSITORY,
+            "kind": choices("all", "issue", "pr"),
+            "state": choices("all", "open", "closed", "merged"),
+            "scope": choices("all", "title", "body", "comments"),
+            **{
+                k: {"type": "string", "default": "", "maxLength": n}
+                for k, n in (("author", 39), ("label", 50), ("keyword", 120))
+            },
+            **RANGE,
+            "page": page(50),
+        },
+        sample={
+            "repository": PR_EXAMPLE["repository"],
+            "kind": "issue",
+            "state": "open",
+            "label": "bug",
+        },
+    ),
+    Tool(
+        "get_issue",
+        "Issue 详情",
+        "读取正文、标签、经办人、讨论和时间线明确关联的 PR。跨仓库引用只返回出处。",
+        "Issue #1 有哪些明确关联的 PR？",
+        "issue",
+        fields={**REPOSITORY, "issue_number": PR_FIELDS["pr_number"], "page": page()},
+        sample={"repository": PR_EXAMPLE["repository"], "issue_number": 1},
+    ),
+    Tool(
+        "get_commit",
+        "提交详情",
+        "按 7 到 40 位 SHA 查询提交说明、作者、父提交和变更路径。短 SHA 有歧义时需提供完整 SHA。",
+        "提交 7fd1a60 改了哪些文件？",
+        "commit",
+        fields={
+            **REPOSITORY,
+            "sha": {"type": "string", "pattern": "^[a-fA-F0-9]{7,40}$"},
+            "page": page(30),
+        },
+        sample={"repository": PR_EXAMPLE["repository"], "sha": "7fd1a60"},
+    ),
+    Tool(
+        "list_path_commits",
+        "路径提交历史",
+        "按指定版本和路径查询历史，可用 ISO 8601 时间限定范围。仅按当前页的提交记录列出贡献者和最多三名评审候选人，实际评审请查 PR。",
+        "master 上最近修改 README 的贡献者有哪些？",
+        "commits",
+        fields={
+            **REPOSITORY,
+            "path": PATH,
+            "revision": PATH,
+            **RANGE,
+            "page": page(),
+            "per_page": page(50, 20),
+        },
+        sample={
+            "repository": PR_EXAMPLE["repository"],
+            "revision": "master",
+            "path": "README",
+        },
     ),
 )
 
@@ -121,9 +229,7 @@ def compatible(tool, expected: Tool) -> bool:
     required = schema.get("required")
     if not isinstance(props, dict) or not isinstance(required, list):
         return False
-    if not all(isinstance(k, str) for k in required) or sorted(required) != sorted(
-        props
-    ):
+    if not all(isinstance(k, str) for k in required):
         return False
     if not all(isinstance(field, dict) for field in props.values()):
         return False

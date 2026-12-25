@@ -7,7 +7,10 @@ use rmcp::{
     model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerConfig},
     tool, tool_handler, tool_router,
 };
-use traceable_mcp_server::{GitHub, PrQuery, VerifiedPull};
+use traceable_mcp_server::{
+    CommentQuery, CommitQuery, FileQuery, GitHub, HistoryQuery, IssueQuery, PrQuery, SearchQuery,
+    VerifiedPull,
+};
 
 #[derive(Clone)]
 struct Tools {
@@ -36,7 +39,7 @@ impl ServerHandler for Tools {
 #[tool_router]
 impl Tools {
     #[tool(
-        description = "查询一个公开 GitHub PR 的概况，包括标题、描述、作者、草稿与合并状态、分支、时间以及提交、改动和评论数量。",
+        description = "查询一个公开 GitHub PR 的概况，包括标题、描述、作者、草稿与合并状态、分支及两端 SHA、时间以及提交、改动和评论数量。",
         annotations(read_only_hint = true)
     )]
     async fn get_pr_overview(&self, Parameters(query): Parameters<PrQuery>) -> CallToolResult {
@@ -50,21 +53,62 @@ impl Tools {
     }
 
     #[tool(
-        description = "查询指定公开 GitHub 仓库中一个 PR 的变更文件、改动类型和重命名前的路径，最多返回前 100 个文件。",
+        description = "查询指定公开 GitHub 仓库中一个 PR 的变更文件、改动类型、重命名前的路径、增删行数、受限差异和目录统计，每页 100 个文件。",
         annotations(read_only_hint = true)
     )]
-    async fn list_pr_files(&self, Parameters(query): Parameters<PrQuery>) -> CallToolResult {
+    async fn list_pr_files(&self, Parameters(query): Parameters<FileQuery>) -> CallToolResult {
         tool_result(self.github.files(query).await)
     }
 
     #[tool(
-        description = "查询一个公开 GitHub PR 主讨论区的评论、作者、时间和原文链接，最多前 50 条。仅含主讨论区，不含代码行评论或评审结论。",
+        description = "按范围查询 PR 主讨论区 discussion（默认）、评审 reviews 或行内讨论 inline，含作者、时间和原文链接，每页 50 条。",
         annotations(read_only_hint = true)
     )]
-    async fn list_pr_comments(&self, Parameters(query): Parameters<PrQuery>) -> CallToolResult {
+    async fn list_pr_comments(
+        &self,
+        Parameters(query): Parameters<CommentQuery>,
+    ) -> CallToolResult {
         // 取出后立即释放锁，网络请求期间无需持锁。未取到时由客户端重新核验。
         let verified = self.verified.lock().ok().and_then(|mut slot| slot.take());
         tool_result(self.github.comments(query, verified).await)
+    }
+
+    #[tool(
+        description = "搜索本仓库 Issue 或 PR，按类型、状态、作者、标签、关键词、搜索范围和创建时间筛选，每页 20 条。",
+        annotations(read_only_hint = true)
+    )]
+    async fn search_work_items(
+        &self,
+        Parameters(query): Parameters<SearchQuery>,
+    ) -> CallToolResult {
+        tool_result(self.github.search_work_items(query).await)
+    }
+
+    #[tool(
+        description = "读取指定 Issue 的正文、标签、经办人、讨论及时间线明确引用它的 PR，跨仓库只列出处。",
+        annotations(read_only_hint = true)
+    )]
+    async fn get_issue(&self, Parameters(query): Parameters<IssueQuery>) -> CallToolResult {
+        tool_result(self.github.issue(query).await)
+    }
+
+    #[tool(
+        description = "按 7 到 40 位 SHA 查询提交说明、作者、父提交和变更路径。短 SHA 不明确时请提供完整 SHA。",
+        annotations(read_only_hint = true)
+    )]
+    async fn get_commit(&self, Parameters(query): Parameters<CommitQuery>) -> CallToolResult {
+        tool_result(self.github.commit(query).await)
+    }
+
+    #[tool(
+        description = "按版本、仓库内路径和历史时间范围查询提交及贡献者证据。按本页提交数建议最多三名评审候选人，实际评审请查 PR。",
+        annotations(read_only_hint = true)
+    )]
+    async fn list_path_commits(
+        &self,
+        Parameters(query): Parameters<HistoryQuery>,
+    ) -> CallToolResult {
+        tool_result(self.github.path_commits(query).await)
     }
 }
 

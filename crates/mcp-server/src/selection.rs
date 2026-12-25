@@ -26,7 +26,7 @@ enum Revision {
 }
 
 // 每个路径段分别编码，不能让文件名或引用改变请求路径、参数和片段。
-fn path(value: &str) -> Result<String, String> {
+pub(super) fn path(value: &str) -> Result<String, String> {
     if value.is_empty()
         || value.len() > 1024
         || value.chars().any(char::is_control)
@@ -46,7 +46,7 @@ fn path(value: &str) -> Result<String, String> {
     Ok(encoded)
 }
 
-fn sha(value: &Value) -> Result<&str, String> {
+pub(super) fn sha(value: &Value) -> Result<&str, String> {
     value
         .as_str()
         .filter(|s| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit()))
@@ -225,6 +225,26 @@ impl GitHub {
             return Err("请选择名称匹配的公开仓库。".into());
         }
         Ok(repo.to_owned())
+    }
+
+    /// 仓库和 Issue 已在绑定时核验。只读 MCP 会在实际读取时核对公开性和对象类型。
+    /// 不预取正文，也不让仅搜索工作项的请求额外消耗 GitHub 的核心 API 额度。
+    pub async fn query_selection(
+        &self,
+        selected: Selection,
+        repository: &str,
+    ) -> Result<Value, String> {
+        validate_repository(repository)?;
+        if !selected.repository.eq_ignore_ascii_case(repository) {
+            return Err("查询对象与当前仓库不符。".into());
+        }
+        match selected.kind.as_str() {
+            "repository" if selected.value.is_empty() => {}
+            "issue" if number(&selected.value)? <= i32::MAX as u64 => {}
+            "file" | "branch" | "tag" | "commit" => return self.resolve_selection(selected).await,
+            _ => return Err("请检查仓库和查询对象。".into()),
+        }
+        Ok(json!({"repository":repository, "kind":selected.kind, "value":selected.value}))
     }
 
     pub async fn resolve_selection(&self, selected: Selection) -> Result<Value, String> {

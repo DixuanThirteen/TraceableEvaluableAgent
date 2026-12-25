@@ -1,5 +1,11 @@
 // 桌面 PR 选择框和 MCP 工具共用公开仓库校验、HTTP 客户端和错误处理。
+mod commits;
 mod details;
+mod work_items;
+pub use commits::{CommitQuery, HistoryQuery};
+pub use details::{CommentQuery, FileQuery};
+pub use work_items::{IssueQuery, SearchQuery};
+
 mod selection;
 pub use selection::Selection;
 
@@ -9,6 +15,56 @@ use std::time::Duration;
 use reqwest::{Client, Response, StatusCode, header, redirect, retry};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+
+fn first_page() -> i32 {
+    1
+}
+
+fn page_suffix(page: i32) -> Result<String, String> {
+    match page {
+        1 => Ok(String::new()),
+        2..=10000 => Ok(format!("&page={page}")),
+        _ => Err("页码应为 1 到 10000。".into()),
+    }
+}
+
+fn metadata(page: i32, more: bool) -> Value {
+    json!({"fetched_at":jiff::Timestamp::now().to_string(),
+        "version":env!("CARGO_PKG_VERSION"), "page":page,
+        "next_page":if more && page<10000 {Some(page+1)} else {None}})
+}
+
+// 对固定提交直接使用 SHA。可变列表保留 GitHub 返回的版本标识，不用程序版本冒充数据版本。
+fn response_version(response: &Response) -> Option<String> {
+    let headers = response.headers();
+    headers
+        .get(header::ETAG)
+        .or_else(|| headers.get(header::LAST_MODIFIED))?
+        .to_str()
+        .ok()
+        .map(str::to_owned)
+}
+
+type DateRange = (Option<jiff::Timestamp>, Option<jiff::Timestamp>);
+fn date_range(since: &str, until: &str) -> Result<DateRange, String> {
+    let parse = |value: &str| {
+        if value.is_empty() {
+            Ok(None)
+        } else {
+            value
+                .parse::<jiff::Timestamp>()
+                .map(Some)
+                .map_err(|_| "请使用带时区的 ISO 8601 时间。")
+        }
+    };
+    let range = (parse(since)?, parse(until)?);
+    if let (Some(start), Some(end)) = range
+        && start > end
+    {
+        return Err("起始时间不能晚于结束时间。".into());
+    }
+    Ok(range)
+}
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -113,13 +169,19 @@ impl TryFrom<GitHubPull> for PullRequest {
     }
 }
 
-// 只提取文件变更证据，避免将补丁正文传给模型或写入查询历史。
+// 仅在完成长度限制后序列化差异片段。
 #[derive(Debug, Serialize, Deserialize)]
 struct ChangedFile {
     filename: String,
     status: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     previous_filename: Option<String>,
+    additions: u64,
+    deletions: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    patch: Option<String>,
+    #[serde(default)]
+    patch_truncated: bool,
 }
 
 #[derive(Clone)]
@@ -181,8 +243,13 @@ impl GitHub {
     }
 
     async fn get_resource(&self, repository: &str, path: &str) -> Result<Response, String> {
+        self.ensure_public(repository).await?;
+        self.read(&format!("repos/{repository}/{path}")).await
+    }
+
+    async fn ensure_public(&self, repository: &str) -> Result<(), String> {
         validate_repository(repository)?;
-        // 授权令牌也可能有私有仓库权限。读取 PR 及证据前先确认仓库公开。
+        // 授权令牌也可能有私有仓库权限。读取仓库数据及证据前先确认仓库公开。
         if self.authenticated {
             let meta: Value = self
                 .read(&format!("repos/{repository}"))
@@ -194,7 +261,7 @@ impl GitHub {
                 return Err("仅允许读取公开仓库。".into());
             }
         }
-        self.read(&format!("repos/{repository}/{path}")).await
+        Ok(())
     }
 
     // 检测只读取固定公开样例。返回是否存在明确的写范围缺失，不推断某仓库可写。
@@ -312,29 +379,6 @@ impl GitHub {
             "additions": file.additions, "deletions": file.deletions
         }))
     }
-
-    pub async fn files(&self, query: PrQuery) -> Result<Value, String> {
-        let PrQuery {
-            repository,
-            pr_number,
-        } = query;
-        let source_url = pr_url(&repository, pr_number)?;
-        let response = self
-            .get(&repository, &format!("/{pr_number}/files?per_page=100"))
-            .await?;
-        let incomplete = has_more(&response);
-        let files: Vec<ChangedFile> = response
-            .json()
-            .await
-            .map_err(|_| "GitHub 文件列表格式无效。")?;
-        Ok(json!({
-            "repository": repository,
-            "pr_number": pr_number,
-            "source_url": source_url,
-            "incomplete": incomplete,
-            "files": files
-        }))
-    }
 }
 
 // 只读取下一页标记，不访问响应提供的 URL。无法解码的分页头按可能有后续页处理。
@@ -404,13 +448,13 @@ fn http_error(status: StatusCode, headers: &header::HeaderMap) -> String {
     }
     let reason = match status {
         StatusCode::UNAUTHORIZED => "令牌无效或已过期，请在设置中替换或清除 GitHub 令牌。",
-        StatusCode::NOT_FOUND => "公开仓库或 PR 不存在。",
+        StatusCode::NOT_FOUND => "公开仓库或所选对象不存在。",
         StatusCode::FORBIDDEN => "访问受限，请检查仓库是否公开或稍后重试。",
         StatusCode::TOO_MANY_REQUESTS => "请求触发 GitHub API 速率限制，请稍后重试。",
-        StatusCode::UNPROCESSABLE_ENTITY => "请检查仓库名和 PR 编号。",
+        StatusCode::UNPROCESSABLE_ENTITY => "请检查仓库、对象和查询条件。",
         _ if status.is_redirection() => "资源已迁移，请核对仓库名。",
         _ if status.is_server_error() => "GitHub 服务暂不可用。",
-        _ => "无法获取 PR 数据。",
+        _ => "无法获取仓库数据。",
     };
     format!("GitHub HTTP {}：{reason}", status.as_u16())
 }
@@ -614,23 +658,6 @@ mod tests {
         ] {
             assert!(validate_pr(repo, 1).is_err(), "{repo}");
         }
-    }
-
-    #[test]
-    fn exposes_only_file_metadata_and_preserves_renames() {
-        let raw = json!([
-            {"filename": "新.md", "status": "renamed", "previous_filename": "旧.md", "patch": "..."},
-            {"filename": "src/main.rs", "status": "modified", "additions": 5}
-        ]);
-        let files = serde_json::from_value::<Vec<ChangedFile>>(raw).unwrap();
-        assert_eq!(
-            json!(files),
-            json!([
-                {"filename": "新.md", "status": "renamed", "previous_filename": "旧.md"},
-                {"filename": "src/main.rs", "status": "modified"}
-            ])
-        );
-        assert!(serde_json::from_value::<ChangedFile>(json!({"status": "added"})).is_err());
     }
 
     #[test]

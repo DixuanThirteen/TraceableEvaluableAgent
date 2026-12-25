@@ -98,11 +98,11 @@ it('rechecks a branch at submission and keeps the returned SHA', async () => {
   await chat.bind(target)
   expect(chat.id).toBe(row.id)
   chat.draft = '说明'
-  invoke.mockResolvedValueOnce({ answer: 'ok', target: { ...target, sha: 'b'.repeat(40) } }).mockResolvedValueOnce([row])
+  invoke.mockResolvedValueOnce({ ...turn.task, detail: 'ok', target: { ...target, sha: 'b'.repeat(40) } }).mockResolvedValueOnce([row])
   await chat.send()
-  expect(invoke.mock.calls[2][0]).toBe('ask_llm')
+  expect(invoke.mock.calls[2][0]).toBe('query_pr')
   expect(invoke.mock.calls[2][1].target).toEqual(target)
-  expect(targetLabel(chat.turns[1].target!, true)).toContain('main · ' + 'b'.repeat(40))
+  expect(targetLabel(chat.turns[1].task!.target!, true)).toContain('main · ' + 'b'.repeat(40))
   expect(chat.target).toBeNull()
 })
 
@@ -173,4 +173,50 @@ it('clears the deleted conversation only after the server succeeds', async () =>
   expect(chat.id).toBe('')
   expect(chat.positions.has(row.id)).toBe(false)
   expect(chat.turns).toHaveLength(0)
+})
+
+it.each([
+  ['issue', '12038', '这个Issue做了什么'],
+  ['commit', '7fd1a60', '改动了哪些文件？'],
+  ['file', 'README', '谁修改过？'],
+  ['tag', 'v1', '提交说明？'],
+  ['repository', '', '搜一下未解决的问题'],
+] as const)('submits the %s attachment as a real query and rechecks it on requery', async (kind, value, prompt) => {
+  const chat = await opened()
+  const selection = { repository: 'Demo/Code', kind, value, ...(kind === 'file' ? { base: 'master', baseKind: 'branch' as const } : {}) }
+  const target = { ...selection, ...(['commit', 'file', 'tag'].includes(kind) ? { sha: 'a'.repeat(40) } : {}) }
+  const task = { ...turn.task!, target, events: [{ kind: 'validated', payload: { target }, elapsed_ms: 1 }] }
+  invoke.mockResolvedValueOnce(target).mockResolvedValueOnce([row])
+  await chat.bind(selection)
+  chat.draft = prompt
+  chat.confirmTools = true
+  expect(chat.withTools).toBe(true)
+  invoke.mockResolvedValueOnce(task).mockResolvedValueOnce([row])
+  await chat.send()
+  const args = { question: prompt, repository: selection.repository, target: selection, confirmTools: true }
+  expect(invoke.mock.calls[2][0]).toBe('query_pr')
+  expect(invoke.mock.calls[2][1]).toMatchObject(args)
+  expect(invoke.mock.calls[2][1].target).not.toHaveProperty('sha')
+  expect(invoke.mock.calls[2][1]).not.toHaveProperty('prNumber')
+  expect(chat.turns[1].task?.target).toEqual(target)
+  expect(chat.target).toBeNull()
+  chat.draft = '保留这份草稿'
+  invoke.mockResolvedValueOnce({ ...task, id: 'next' }).mockResolvedValueOnce([row])
+  await chat.requery(chat.turns[1])
+  expect(invoke.mock.calls[4][1]).toMatchObject({ ...args, parentId: 'old' })
+  expect(chat.draft).toBe('保留这份草稿')
+})
+
+it.each(['查找开放的 Issue', 'PR #42 合并了吗', 'Issue 12038 做了什么', '提交 7fd1a60 改了什么', 'main 上 README 的提交历史'])('routes a fresh request in a bound chat to the repository tools: %s', async prompt => {
+  const chat = await opened()
+  chat.draft = prompt
+  invoke.mockResolvedValueOnce(turn.task).mockResolvedValueOnce([row])
+  await chat.send()
+  expect(invoke).toHaveBeenCalledWith('query_pr', expect.objectContaining({
+    target: { repository: 'Demo/Code', kind: 'repository', value: '' }, question: prompt,
+  }))
+  chat.draft = '刚才的 Issue #12038 内容呢？'
+  invoke.mockResolvedValueOnce({ answer: 'ok' }).mockResolvedValueOnce([row])
+  await chat.send()
+  expect(invoke.mock.calls.at(-2)?.[0]).toBe('ask_llm')
 })

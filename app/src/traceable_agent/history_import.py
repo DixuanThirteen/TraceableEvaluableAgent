@@ -175,7 +175,7 @@ def _copy(db, src, tables, policy):
             )
         except ValueError as error:
             raise StorageError(
-                "来源库的 PR 证据与原任务不符或格式损坏，已取消导入。"
+                "来源库的仓库证据与原任务不符或格式损坏，已取消导入。"
             ) from error
     if "task_links" in tables:
         for key, parent in src.execute("SELECT task_id,parent_id FROM task_links"):

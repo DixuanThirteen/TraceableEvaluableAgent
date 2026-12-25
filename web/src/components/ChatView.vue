@@ -43,6 +43,14 @@ function locate() {
 }
 defineExpose({ locate })
 
+// 步骤展开会增加等待区高度。只有用户已向上滚动时才保留阅读位置。
+watch(() => props.chat.progress, async step => {
+  const region = conversation.value
+  if (!step || !region || !props.chat.running || region.scrollHeight - region.clientHeight - region.scrollTop > 32) return
+  await nextTick()
+  if (props.chat.running && !step.budget?.ticket) region.scrollTop = region.scrollHeight
+})
+
 watch(() => props.chat.progress?.budget?.ticket, ticket => {
   if (ticket != null && props.chat.running && conversation.value?.getClientRects().length) locate()
 }, { flush: 'post' })
@@ -119,14 +127,15 @@ function handleEnter(event: KeyboardEvent) {
         <template v-for="(turn, index) in chat.turns" :key="chat.id + index">
           <article class="message message--user">
             <small>{{ turnMode(chat.turns, index) }}</small>
-            <small v-if="turn.target" :title="targetLabel(turn.target, true)">{{ targetLabel(turn.target, true) }}</small>
-            <small v-if="turn.task"><GitPullRequest :size="14" />{{ turn.task.repository }}<span v-if="validatedNumber(turn.task)">#{{ validatedNumber(turn.task) }}</span></small>
+            <small v-if="turn.task?.target" :title="targetLabel(turn.task.target, true)">{{ targetLabel(turn.task.target) }}</small>
+            <small v-else-if="turn.target" :title="targetLabel(turn.target, true)">{{ targetLabel(turn.target, true) }}</small>
+            <small v-if="turn.task && turn.task.target?.kind !== 'repository'"><GitPullRequest :size="14" />{{ turn.task.repository }}<span v-if="validatedNumber(turn.task)">#{{ validatedNumber(turn.task) }}</span></small>
             <p>{{ turn.prompt }}</p>
           </article>
           <QueryResult v-if="turn.task" :task="turn.task" :key="turn.task.id" :replay="index < chat.replayCount"
             :newer="superseded.has(turn.task.id)" compact>
-            <template v-if="!readOnly && !turn.task.needs_receipt && validatedNumber(turn.task) && !chat.mixed">
-              <button class="secondary trailing reuse-pr" :disabled="chat.busy" title="将此 PR 添加到输入框，换个问题" @click="reuse(turn.task)">
+            <template v-if="!readOnly && !turn.task.needs_receipt && (turn.task.target || validatedNumber(turn.task)) && !chat.mixed">
+              <button v-if="validatedNumber(turn.task)" class="secondary trailing reuse-pr" :disabled="chat.busy" title="将此 PR 添加到输入框，换个问题" @click="reuse(turn.task)">
                 <Plus :size="14" />再查此 PR
               </button>
               <button class="secondary reuse-pr" :disabled="chat.busy" title="使用原问题发起新任务，保留原结论"
@@ -139,6 +148,7 @@ function handleEnter(event: KeyboardEvent) {
         <template v-if="chat.pending">
           <article class="message message--user">
             <small v-if="chat.attachment">{{ chat.attachment.repository }}#{{ chat.attachment.number }}</small>
+            <small v-if="chat.target">{{ targetLabel(chat.target) }}</small>
             <p>{{ chat.pending }}</p>
           </article>
           <TaskProgress v-if="chat.running" :chat="chat" />
@@ -176,13 +186,13 @@ function handleEnter(event: KeyboardEvent) {
           </button>
           <button v-if="!chat.busy" type="button" aria-label="移除 PR" @click="chat.attachment = null"><X :size="14" /></button>
         </div>
-        <div v-if="chat.attachment && !chat.running" class="task-access">
+        <div v-if="chat.withTools && !chat.running" class="task-access">
           <label><input v-model="chat.confirmTools" type="checkbox" :disabled="chat.busy" />逐次确认工具调用</label>
         </div>
         <textarea v-show="!chat.running" ref="input" :value="chat.pending ? '' : chat.draft" :disabled="chat.busy || chat.mixed"
           @input="chat.editDraft(($event.target as HTMLTextAreaElement).value)"
           aria-label="你的问题" rows="2" @keydown.enter="handleEnter"
-          :placeholder="chat.attachment ? '询问 PR 概况、变更文件或主讨论区…' : chat.target ? '围绕所选对象提问…' : hasRecentEvidence(chat.turns) ? '继续追问，或通过 + 发起新查询…' : '输入问题，或通过 + 添加 PR 等对象…'" />
+          :placeholder="chat.attachment ? '询问 PR 概况、变更文件或主讨论区…' : chat.target?.kind === 'repository' ? '例如，最近有哪些未关闭的 Issue？' : chat.target ? '围绕所选对象提问…' : hasRecentEvidence(chat.turns) ? '继续追问，或通过 + 发起新查询…' : '输入问题，或通过 + 添加 PR 等对象…'" />
         <div class="composer-actions">
           <button type="button" class="plus-button" title="选择仓库与对象" aria-label="添加 PR 或其他对象" :disabled="chat.busy" @click="picker?.show()">
             <Plus :size="19" />
@@ -190,7 +200,7 @@ function handleEnter(event: KeyboardEvent) {
           <span class="access" :title="chat.full ? '每项写入均需单独批准' : '仅可读取公开仓库，不允许外部写入'">{{ chat.full ? '完整' : '只读' }}</span>
           <span class="keyboard-hint">Shift + Enter 换行</span>
           <ThinkingPicker v-if="model" :model="model" :value="chat.thinking ?? defaultThinking"
-            :capabilities="capabilities" :generation="generation" :with-tools="!!chat.attachment"
+            :capabilities="capabilities" :generation="generation" :with-tools="chat.withTools"
             :disabled="chat.loading" @select="selectThinking" @configure="emit('configure')"
             @confirm="input?.focus({ preventScroll: true })" />
           <button v-else type="button" class="configure-model trailing" @click="emit('configure')">设置模型</button>

@@ -5,12 +5,13 @@ import {
   ArrowRight, ChevronRight, CircleAlert, Clock3, ExternalLink, File, Files, FileText,
   GitPullRequest, ListTree, MessageSquare, Search, TriangleAlert,
 } from '@lucide/vue'
-import { duration, eventLabel, evidenceFor, fileLabel, formatTime, isResult, taskState, type Task } from '../query'
+import { discussionLabels, duration, eventLabel, evidenceFor, fileLabel, formatTime, isResult, taskState, type Task } from '../query'
 import OverviewPanel from './OverviewPanel.vue'
 import AnswerText from './AnswerText.vue'
 import ExecutionDetails from './ExecutionDetails.vue'
 import CopyText from './CopyText.vue'
 import FileDiff from './FileDiff.vue'
+import { targetLabel } from '../threads'
 import { checksFor, factsFor, taskItems, type Section } from '../taskEvidence'
 
 const props = defineProps<{ task: Task; compact?: boolean; replay?: boolean; newer?: boolean }>()
@@ -27,7 +28,7 @@ const collapsed = ref(false)
 const panel = useTemplateRef('panel')
 const trace = useTemplateRef('trace')
 const facts = computed(() => factsFor(props.task, evidence.value))
-const items = computed(() => taskItems(props.task))
+const items = computed(() => [...(evidence.value.repositoryItems ?? []), ...taskItems(props.task)])
 const hasEvidence = computed(() => !!facts.value.length || items.value.some(item =>
   item.label !== '最后执行步骤' && isResult(props.task.events[item.step], props.task)))
 const notes = computed(() => checksFor(props.task, evidence.value, hasEvidence.value, !!props.newer))
@@ -39,6 +40,12 @@ const copy = computed(() => [
 ].filter(Boolean).join('\n'))
 watch(tab, () => { filter.value = '' })
 const needle = computed(() => filter.value.trim().toLowerCase())
+const discussionLabel = computed(() => {
+  const result = evidence.value.comments
+  return result?.groups
+    ? [...new Set(result.groups.map(group => discussionLabels[group.scope]))].join('、')
+    : discussionLabels[result?.scope ?? 'discussion']
+})
 const comments = computed(() => evidence.value.comments?.data.filter(c =>
   (c.author + ' ' + c.body).toLowerCase().includes(needle.value)) ?? [])
 const events = computed(() => props.task.events.map((event, index) => ({ event, index })).filter(({ event }) =>
@@ -69,14 +76,14 @@ function commentPreview(body: string) {
   return text.length > 130 ? text.slice(0, 130) + '…' : text || '查看已保存的评论正文'
 }
 
-async function openSource(commentId?: number) {
+async function openSource(commentId?: number, scope?: string) {
   if (!source.value) return
   openError.value = ''
   try {
     // 只向桌面端传递已核验的标识，由 Rust 重新构造 GitHub 链接。
     await invoke('open_pr', {
       repository: source.value.repository, number: source.value.pr_number,
-      ...(commentId === undefined ? {} : { commentId }),
+      ...(commentId === undefined ? {} : { commentId, scope }),
     })
   } catch (reason) {
     openError.value = String(reason)
@@ -87,7 +94,7 @@ async function openSource(commentId?: number) {
 <template>
   <article class="result" :class="{ compact }">
     <div class="result-heading">
-      <h2><GitPullRequest :size="19" />{{ compact ? (source ? 'PR #' + source.pr_number : 'PR 查询') : task.question }}</h2>
+      <h2><GitPullRequest :size="19" />{{ compact ? (task.target ? targetLabel(task.target) : source ? 'PR #' + source.pr_number : 'PR 查询') : task.question }}</h2>
       <span :class="['status', task.status]"><i :class="['dot', task.status]"></i>{{ state.label }}</span>
       <span v-if="state.partial" class="status warning">部分成功</span>
       <slot />
@@ -110,7 +117,7 @@ async function openSource(commentId?: number) {
       </div>
       <div v-if="facts.length" class="facts">
         <b>已核对事实</b>
-        <div v-for="fact in facts" :key="fact.section">
+        <div v-for="fact in facts" :key="fact.step">
           <button @click="locate(fact.section)">{{ fact.label }}</button><span>{{ fact.text }}</span>
           <button @click="locate('trace', fact.step)">来源 · 第 {{ fact.step + 1 }} 步</button>
         </div>
@@ -145,7 +152,7 @@ async function openSource(commentId?: number) {
           <TriangleAlert v-if="evidence.files.incomplete" :size="14" aria-label="结果不完整" />
         </button>
         <button v-if="evidence.comments" :aria-pressed="tab === 'comments'" @click="tab = 'comments'">
-          <MessageSquare :size="16" />主讨论区 <small>{{ evidence.comments.data.length }}</small>
+          <MessageSquare :size="16" />{{ discussionLabel }} <small>{{ evidence.comments.data.length }}</small>
           <TriangleAlert v-if="evidence.comments.incomplete" :size="14" aria-label="结果不完整" />
         </button>
         <button :aria-pressed="tab === 'trace'" @click="tab = 'trace'">
@@ -159,8 +166,8 @@ async function openSource(commentId?: number) {
       </div>
       <p v-if="active?.incomplete" role="status" class="warning partial">
         <TriangleAlert :size="16" />
-        <span v-if="tab === 'files'">结果不完整，仅显示前 {{ evidence.files?.data.length }} 个文件。请打开 GitHub 查看全部变更。</span>
-        <span v-else-if="tab === 'comments'">主讨论区内容不完整，部分评论或正文已省略。请打开 GitHub 查看全文。</span>
+        <span v-if="tab === 'files'">结果不完整，当前页有 {{ evidence.files?.data.length }} 个文件，部分文件或差异可能已省略。请打开 GitHub 查看全部变更。</span>
+        <span v-else-if="tab === 'comments'">{{ discussionLabel }}内容不完整，部分评论或正文已省略。请打开 GitHub 查看全文。</span>
         <span v-else>PR 描述不完整，请打开 GitHub 查看全文。</span>
       </p>
       <OverviewPanel v-if="tab === 'overview' && evidence.overview" :pr="evidence.overview.data" />
@@ -172,21 +179,29 @@ async function openSource(commentId?: number) {
             <span v-if="file.previous_filename" class="old-path">{{ file.previous_filename }}</span>
             <ArrowRight v-if="file.previous_filename" :size="14" />
             <span>{{ file.filename }}</span>
+            <small v-if="file.additions !== undefined">+{{ file.additions }} −{{ file.deletions }}</small>
           </div>
           <span :class="['file-status', file.status]" :title="file.status">{{ fileLabel[file.status] ?? file.status }}</span>
+          <details v-if="file.patch" style="grid-column: 1 / -1; min-width: 0">
+            <summary>查询时的差异片段{{ file.patch_truncated ? '（已截断）' : '' }}</summary>
+            <pre>{{ file.patch }}</pre>
+          </details>
           <FileDiff :repository="evidence.files.repository" :number="evidence.files.pr_number" :filename="file.filename" />
         </div>
         <p v-if="!files.length" class="notice">{{ filter ? '没有匹配的文件，请更换关键词。' : '没有返回变更文件，请打开 PR 核对。' }}</p>
       </div>
-      <section v-else-if="tab === 'comments' && evidence.comments" class="surface comments" aria-label="主讨论区">
-        <article v-for="comment in comments" :key="comment.id" class="comment">
+      <section v-else-if="tab === 'comments' && evidence.comments" class="surface comments" :aria-label="discussionLabel">
+        <article v-for="comment in comments" :key="comment.source_url" class="comment">
           <header>
+            <span v-if="evidence.comments.groups">{{ discussionLabels[comment.scope ?? 'discussion'] }}</span>
             <bdi>@{{ comment.author }}</bdi>
+            <span v-if="comment.scope === 'reviews'">{{ comment.state }}</span>
+            <span v-if="comment.scope === 'inline'">{{ comment.path }} · {{ comment.line ?? (comment.original_line ? '原行 ' + comment.original_line : '文件级') }}</span>
             <time :datetime="comment.created_at">{{ formatTime(comment.created_at, true) }}</time>
             <time v-if="comment.updated_at !== comment.created_at" :datetime="comment.updated_at"
               :title="formatTime(comment.updated_at, true)">已编辑</time>
             <a :href="comment.source_url" :title="comment.source_url" class="trailing"
-              @click.prevent="openSource(comment.id)" @auxclick.prevent @dragstart.prevent>
+              @click.prevent="openSource(comment.id, comment.scope)" @auxclick.prevent @dragstart.prevent>
               评论原文 <ExternalLink :size="13" />
             </a>
           </header>
@@ -198,9 +213,10 @@ async function openSource(commentId?: number) {
             </summary>
             <p dir="auto">{{ comment.body }}</p>
           </details>
-          <p v-else dir="auto">{{ comment.body || '该评论没有正文。' }}</p>
+          <p v-else-if="comment.body || !comment.body_truncated" dir="auto">{{ comment.body || '该评论没有正文。' }}</p>
+          <p v-if="comment.body_truncated" class="warning">正文已截断，请查看评论原文。</p>
         </article>
-        <p v-if="!comments.length" class="notice">{{ filter ? '没有匹配的评论，请更换关键词。' : '主讨论区暂无评论' }}</p>
+        <p v-if="!comments.length" class="notice">{{ filter ? '没有匹配的评论，请更换关键词。' : discussionLabel + '暂无记录' }}</p>
       </section>
       <div v-else class="events">
         <ExecutionDetails v-if="task.execution" :execution="task.execution" />

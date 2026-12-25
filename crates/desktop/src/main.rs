@@ -112,7 +112,8 @@ fn agent_question(pr_number: i32, question: &str) -> Result<String, &'static str
 #[allow(clippy::too_many_arguments)]
 async fn query_pr(
     repository: String,
-    pr_number: i32,
+    pr_number: Option<i32>,
+    target: Option<Selection>,
     question: String,
     thread_id: Option<String>,
     parent_id: Option<String>,
@@ -127,10 +128,25 @@ async fn query_pr(
     models: State<'_, Models>,
 ) -> Result<Value, String> {
     let started = Instant::now();
-    // 对话保留原始提问，执行记录保留包含所选 PR 编号的完整问题。
+    // 发送时重新解析引用，不使用窗口缓存的 SHA。
+    let (query, snapshot) = match (pr_number, target) {
+        (Some(number), None) => (agent_question(number, &question)?, None),
+        (None, Some(selection)) if !question.trim().is_empty() => {
+            let snapshot = access
+                .client()?
+                .query_selection(selection, &repository)
+                .await?;
+            (question.trim().to_owned(), Some(snapshot))
+        }
+        _ => return Err("请选择一个查询对象并输入问题。".into()),
+    };
+    let repository = snapshot
+        .as_ref()
+        .and_then(|s| s["repository"].as_str())
+        .unwrap_or(&repository);
     let request = json!({
         "action":"query", "repository":repository, "thread_id":thread_id, "github_token":access.token()?,
-        "prompt":question, "question":agent_question(pr_number, &question)?, "parent_id":parent_id,
+        "prompt":question, "question":query, "target":snapshot, "parent_id":parent_id,
         "interactive":true, "full":full.unwrap_or(false), "confirm_tools":confirm_tools.unwrap_or(false)
     });
     let config = models
@@ -212,19 +228,35 @@ async fn get_pull_request(
     access.client()?.get_pull_request(&repository, number).await
 }
 
-fn source_url(repository: &str, number: i32, comment_id: Option<u64>) -> Result<String, String> {
+fn source_url(
+    repository: &str,
+    number: i32,
+    comment_id: Option<u64>,
+    scope: Option<&str>,
+) -> Result<String, String> {
     // 仅从已校验的仓库和编号构造来源链接。评论 ID 限于 JavaScript 能精确表示的正整数。
     let url = pr_url(repository, number)?;
+    let anchor = match scope.unwrap_or("discussion") {
+        "discussion" => "issuecomment-",
+        "reviews" => "pullrequestreview-",
+        "inline" => "discussion_r",
+        _ => return Err("无效的评论范围。".into()),
+    };
     match comment_id {
         None => Ok(url),
-        Some(id @ 1..=9_007_199_254_740_991) => Ok(format!("{url}#issuecomment-{id}")),
+        Some(id @ 1..=9_007_199_254_740_991) => Ok(format!("{url}#{anchor}{id}")),
         _ => Err("无效的评论编号。".into()),
     }
 }
 
 #[tauri::command]
-fn open_pr(repository: String, number: i32, comment_id: Option<u64>) -> Result<(), String> {
-    let url = source_url(&repository, number, comment_id)?;
+fn open_pr(
+    repository: String,
+    number: i32,
+    comment_id: Option<u64>,
+    scope: Option<String>,
+) -> Result<(), String> {
+    let url = source_url(&repository, number, comment_id, scope.as_deref())?;
     #[cfg(windows)]
     return windows::open(&url);
     #[cfg(not(windows))]
@@ -327,12 +359,17 @@ mod tests {
     #[test]
     fn only_allows_numeric_comment_anchors_on_the_selected_pr() {
         assert_eq!(
-            source_url("org/repo", 12, Some(4_000_000_000)).unwrap(),
+            source_url("org/repo", 12, Some(4_000_000_000), None).unwrap(),
             "https://github.com/org/repo/pull/12#issuecomment-4000000000"
         );
-        assert!(source_url("org/repo", 12, Some(0)).is_err());
-        assert!(source_url("org/repo", 12, Some(u64::MAX)).is_err());
-        assert!(source_url("org/repo#other", 12, Some(1)).is_err());
+        assert_eq!(
+            source_url("org/repo", 12, Some(9), Some("inline")).unwrap(),
+            "https://github.com/org/repo/pull/12#discussion_r9"
+        );
+        assert!(source_url("org/repo", 12, Some(9), Some("other")).is_err());
+        assert!(source_url("org/repo", 12, Some(0), None).is_err());
+        assert!(source_url("org/repo", 12, Some(u64::MAX), None).is_err());
+        assert!(source_url("org/repo#other", 12, Some(1), None).is_err());
     }
 
     #[test]

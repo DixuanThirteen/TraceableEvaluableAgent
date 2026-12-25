@@ -73,6 +73,8 @@ def _overview(pr: dict):
     _line(f"PR 概况 · {pr['title']}  [{state}]  @{pr['author']}")
     head = pr["head_repo"] or "来源仓库不可用"
     _line(f"{head}:{pr['head_ref']} -> {pr['base_repo']}:{pr['base_ref']}")
+    if pr.get("head_sha") and pr.get("base_sha"):
+        _line(f"head {pr['head_sha']}  base {pr['base_sha']}")
     _line(f"创建于 {pr['created_at']}  更新于 {pr['updated_at']}")
     if pr["merged_at"]:
         by = f"  合并人 @{pr['merged_by']}" if pr["merged_by"] else ""
@@ -90,17 +92,31 @@ def _files(files: list[dict]):
         name = _safe_text(file["filename"])
         if old := file.get("previous_filename"):
             name = f"{_safe_text(old)} -> {name}"
-        print(f"{_safe_text(file['status']):10}  {name}")
+        counts = (
+            f"  +{file['additions']} -{file['deletions']}"
+            if "additions" in file and "deletions" in file
+            else ""
+        )
+        print(f"{_safe_text(file['status']):10}  {name}{counts}")
 
 
-def _comments(comments: list[dict]):
-    print(f"主讨论区 · 已取得 {len(comments)} 条评论")
+def _comments(comments: list[dict], scope="discussion"):
+    label = {"reviews": "评审", "inline": "行内讨论"}.get(scope, "主讨论区")
+    print(f"{label} · 已取得 {len(comments)} 条评论")
     for comment in comments:
         date = comment["created_at"]
         if comment["updated_at"] != date:
             date += f"  编辑于 {comment['updated_at']}"
         _line(f"@{comment['author']}  {date}  {comment['source_url']}")
+        if scope == "reviews":
+            _line(comment["state"])
+        if scope == "inline":
+            _line(
+                f"{comment['path']}  行号 {comment['line'] or comment['original_line'] or '未知'}"
+            )
         _body(comment["body"])
+        if comment.get("body_truncated"):
+            print("正文已截断，请查看原文。")
 
 
 def _display(task: dict):
@@ -112,7 +128,7 @@ def _display(task: dict):
     sections = {
         "overview": ("PR 概况", _overview),
         "files": ("变更文件", _files),
-        "comments": ("主讨论区评论", _comments),
+        "comments": ("讨论与评审", _comments),
     }
     results = {}
     for event in task["events"]:
@@ -120,17 +136,23 @@ def _display(task: dict):
             payload = event["payload"]
             for key in sections:
                 if key in payload:
-                    results[key] = payload
+                    meta = payload.get("meta", {})
+                    results[
+                        (key, meta.get("scope", "discussion"), meta.get("page", 1))
+                    ] = payload
     if not results:
         return
     if task["status"] != "succeeded":
         print("任务未完成，以下为已取得的工具结果。")
     _line(next(iter(results.values()))["source_url"])
-    for key, result in results.items():
+    for (key, _, _), result in results.items():
         label, render = sections[key]
         if result["incomplete"]:
             print(f"注意，结果不完整，仅展示部分{label}。")
-        render(result[key])
+        if key == "comments":
+            render(result[key], result.get("meta", {}).get("scope", "discussion"))
+        else:
+            render(result[key])
 
 
 async def _ask(run, audit, lines):

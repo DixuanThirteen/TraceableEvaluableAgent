@@ -82,16 +82,16 @@ export function thinkingConflict(
   }
   if (typeof capabilities.canDisable !== 'boolean' || typeof capabilities.sampling !== 'boolean' ||
       !['supported', 'defaultOnly', 'unsupported'].includes(tools)) return '请检查模型能力设置。'
-  if (withTools && tools === 'unsupported') return '当前配置不支持工具调用。查询 PR 需要切换到支持工具调用的模型。'
+  if (withTools && tools === 'unsupported') return '当前配置不支持工具调用。查询仓库 需要切换到支持工具调用的模型。'
   if (withTools && tools === 'defaultOnly' && thinking !== 'default') {
     const conflicts = generationControls(model, 'default', capabilities)
       .filter(({ key, blocked }) => blocked && generation[key] != null)
       .map(({ label }) => label)
     if (conflicts.length) {
-      return '当前参数仅适用于普通聊天。查询 PR 前，请在模型配置的高级选项中清空' +
+      return '当前参数仅适用于普通聊天。查询仓库 前，请在模型配置的高级选项中清空' +
         conflicts.join('、') + '，再切换到「跟随模型默认」。'
     }
-    return '此模型仅在「跟随模型默认」时支持工具调用，请调整思考方式后再查询 PR。'
+    return '此模型仅在「跟随模型默认」时支持工具调用，请调整思考方式后再查询仓库。'
   }
   if (compatibleThinking(model, thinking, capabilities) !== thinking) {
     return thinking === 'off' ? '当前模型不支持关闭思考，请选择「跟随模型默认」。' : '当前模型不支持这一档，请选择「跟随模型默认」。'

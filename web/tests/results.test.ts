@@ -122,3 +122,29 @@ it.each(['failed', 'pending', 'succeeded', 'delivered'])('separates receipt visi
   expect(taskState(task).partial).toBe(false)
   expect(await renderToString(h(QueryResult, { task }))).not.toContain('投递回执')
 })
+
+it.each([
+  ['issues/2', { issue_number: 2, issue: { state: 'open', title: '<img src=x>', body: '', comments: [], linked_prs: [] } }, '正文为空'],
+  ['issues', { items: [], total_count: 0 }, '没有匹配的工作项'],
+  ['commit/abc', { commit: { sha: 'abc', author: 'jane', message: 'fix', files: [{ filename: 'a.go', status: 'modified' }] } }, 'a.go · modified'],
+  ['commits/abc/a.go', { sample: { path: 'a.go', revision_sha: 'abc' }, commits: [], contributors: [], reviewer_candidates: [] }, '评审候选人'],
+] as const)('renders checked text and replay links for %s only after verification', async (path, data, shown) => {
+  const repository = 'owner/repo'
+  const target = { repository, value: '', kind: 'repository' as const }
+  const task: Task = {
+    id: 'x', status: 'succeeded', question: '仓库 · 查询', detail: '答复', started_at: '', elapsed_ms: 2, repository, target,
+    events: [
+      { kind: 'validated', payload: { target }, elapsed_ms: 1 },
+      { kind: 'tool_result', payload: { ...data, repository, meta: { page: 1 }, incomplete: false, source_url: 'https://github.com/' + repository + '/' + path }, elapsed_ms: 1 },
+    ],
+  }
+  const html = await renderToString(h(QueryResult, { task, compact: true, replay: true }))
+  expect(html).toContain(shown)
+  expect(html).toContain('历史回放')
+  expect(html).toContain('定位第 2 步')
+  expect(html).not.toContain('<img src=x>')
+  expect(html).not.toContain('没有可核对的结果')
+  const invalid = await renderToString(h(QueryResult, { task: { ...task, invalidEvidence: true } }))
+  expect(invalid).toContain('已隐藏')
+  expect(invalid).not.toContain('定位第 2 步')
+})

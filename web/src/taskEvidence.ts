@@ -1,4 +1,4 @@
-import { eventLabel, type Task, type evidenceFor, sameRepository, validRepository } from './query'
+import { discussionLabels, eventLabel, type Task, type evidenceFor, sameRepository, validRepository } from './query'
 
 type Evidence = ReturnType<typeof evidenceFor>
 export type Section = 'overview' | 'files' | 'comments' | 'trace'
@@ -19,7 +19,12 @@ export function factsFor(task: Task, evidence: Evidence): Fact[] {
     add('overview', '概况', `${pr.head_ref} → ${pr.base_ref} · ${state} · ${pr.changed_files} 个文件`)
   }
   if (files) add('files', '变更文件', `已返回 ${files.data.length} 个，重命名 ${files.data.filter(f => f.status === 'renamed').length} 个`)
-  if (comments) add('comments', '主讨论区', `${comments.data.length} 条评论，${new Set(comments.data.map(c => c.author)).size} 位参与者`)
+  if (comments?.groups) {
+    for (const group of comments.groups) {
+      facts.push({ section: 'comments', step: group.step, label: discussionLabels[group.scope],
+        text: `第 ${group.page} 页，${group.data.length} 条评论，${new Set(group.data.map(c => c.author)).size} 位参与者` })
+    }
+  } else if (comments) add('comments', discussionLabels[comments.scope ?? 'discussion'], `${comments.data.length} 条评论，${new Set(comments.data.map(c => c.author)).size} 位参与者`)
   return facts
 }
 
@@ -50,10 +55,11 @@ export function checksFor(task: Task, evidence: Evidence, hasFacts: boolean, new
   else if (failed) notes.push(guidance(task.detail) || '打开失败步骤查看原因，核对问题和附件后重新查询。')
   else if (!hasFacts) notes.push('没有可核对的结果。请检查查询对象和工具返回内容。')
   if (newer || task.events.some(e => e.kind === 'expired')) notes.push('数据可能已过期。请对照更新的查询或重新获取。')
-  if (evidence.overview?.incomplete || evidence.files?.incomplete || evidence.comments?.incomplete ||
+  if (evidence.repositoryItems?.some(item => item.incomplete) || evidence.overview?.incomplete || evidence.files?.incomplete || evidence.comments?.incomplete ||
       task.events.some(e => e.kind === 'truncated')) notes.push('内容已截断。请打开来源查看完整内容。')
   if (evidence.files && !evidence.files.data.length) notes.push('没有返回变更文件。请核对 PR 和文件范围。')
-  if (evidence.comments && !evidence.comments.data.length) notes.push('主讨论区没有评论。代码行评审不在本次查询范围内。')
+  if (evidence.comments?.groups && !evidence.comments.data.length) notes.push('所查范围内没有返回评论。')
+  else if (evidence.comments && !evidence.comments.data.length) notes.push(evidence.comments.scope === 'reviews' ? '没有返回评审。' : evidence.comments.scope === 'inline' ? '没有返回行内讨论。' : '主讨论区没有评论。代码行评审不在本次查询范围内。')
   if (evidence.overview && evidence.files && !evidence.files.incomplete &&
       evidence.overview.data.changed_files !== evidence.files.data.length) notes.push('文件数与概况不一致。PR 可能已更新，请重新核对。')
   return notes

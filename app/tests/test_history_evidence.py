@@ -84,7 +84,7 @@ def test_invalid_evidence_is_readable_but_never_sent_or_imported(tmp_path, chang
         assert not refs
     with History(tmp_path / "dest.sqlite3") as dest:
         dest.append_turn("existing", "p", "a", secret="")
-        with pytest.raises(StorageError, match="PR 证据"):
+        with pytest.raises(StorageError, match="仓库证据"):
             import_from(dest, source, "skip")
         assert dest.recent() == []
         assert [row["id"] for row in dest.threads()] == ["existing"]

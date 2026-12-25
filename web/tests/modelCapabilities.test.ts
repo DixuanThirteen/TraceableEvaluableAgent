@@ -85,7 +85,7 @@ it('renders only enabled choices for the default, with both capability and gener
   expect(options).not.toMatch(/关闭思考|Low|Max/)
   expect(html).toContain('模型能力')
   expect(html).toContain('高级选项')
-  expect(html).toContain('查询 PR 前需要切回')
+  expect(html).toContain('查询仓库 前需要切回')
   for (const key of ['timeoutSeconds', 'maxTokens', 'contextLength', 'temperature', 'topP']) {
     expect(html).toContain(`id="generation-${key}"`)
   }

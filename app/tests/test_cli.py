@@ -33,8 +33,8 @@ PR = {
     "state": "closed",
     "draft": False,
     "user": {"login": "author"},
-    "head": {"ref": "search", "repo": {"full_name": "author/repo"}},
-    "base": {"ref": "main", "repo": {"full_name": "owner/repo"}},
+    "head": {"sha": "a" * 40, "ref": "search", "repo": {"full_name": "author/repo"}},
+    "base": {"sha": "b" * 40, "ref": "main", "repo": {"full_name": "owner/repo"}},
     "created_at": "2026-01-01T00:00:00Z",
     "updated_at": "2026-01-05T00:00:00Z",
     "merged": True,
@@ -91,6 +91,8 @@ class FakeAPIs(BaseHTTPRequestHandler):
                     "filename": "新文件",
                     "status": "renamed",
                     "previous_filename": "旧文件",
+                    "additions": 3,
+                    "deletions": 2,
                 }
             ],
             link=NEXT,
@@ -367,6 +369,10 @@ def test_catalog_is_discovered_without_model_or_github_requests(apis, monkeypatc
         "get_pr_overview",
         "list_pr_files",
         "list_pr_comments",
+        "search_work_items",
+        "get_issue",
+        "get_commit",
+        "list_path_commits",
     }
     assert all(tool["description"] for tool in tools)
     assert not apis.requests and not apis.paths
@@ -437,7 +443,7 @@ def test_github_credential_bootstrap_is_not_a_tool(apis, monkeypatch):
 
     async def discover():
         async with services.tool_session(token) as (_, tools):
-            assert len(tools) == 3
+            assert len(tools) == 7
             assert token not in str(tools)
 
     monkeypatch.setattr(mcp, "stdio_client", verify_transport)
@@ -764,7 +770,12 @@ def test_cli_query_then_reopen_history(apis, command, monkeypatch, tmp_path):
         "list_pr_comments",
     }
     for fn in functions:
-        assert list(fn["parameters"]["properties"]) == ["pr_number"]
+        expected = {"pr_number"}
+        if fn["name"] != "get_pr_overview":
+            expected.add("page")
+        if fn["name"] == "list_pr_comments":
+            expected.add("scope")
+        assert set(fn["parameters"]["properties"]) == expected
         assert fn["parameters"]["required"] == ["pr_number"]
         assert fn["parameters"]["additionalProperties"] is False
     assert second["messages"][-1]["tool_call_id"] == "call-1"

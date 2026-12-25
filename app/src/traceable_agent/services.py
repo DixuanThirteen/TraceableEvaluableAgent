@@ -6,7 +6,7 @@ import logging
 import os
 from contextlib import asynccontextmanager
 
-from .catalog import PR_TOOLS, QueryError, Service
+from .catalog import REPO_TOOLS, QueryError, Service
 from .model_config import ModelConfig, redact_text
 from .registry import Registry, open_registry
 from .runtime import runtime_path
@@ -18,7 +18,7 @@ SERVER = runtime_path(
 )
 
 
-BUILTINS = (Service("repo", "代码仓库", "traceable-mcp-server", SERVER, PR_TOOLS),)
+BUILTINS = (Service("repo", "代码仓库", "traceable-mcp-server", SERVER, REPO_TOOLS),)
 
 
 @asynccontextmanager
@@ -40,7 +40,7 @@ async def catalog_modules(full=False):
 
 
 async def tool_catalog() -> list[dict]:
-    """兼容原桌面入口，仅返回已核验的 PR 工具。"""
+    """兼容原桌面入口，仅返回已核验的仓库工具。"""
     return [
         tool
         for module in await catalog_modules()
@@ -197,11 +197,14 @@ async def call_tool(
     result = await session.call_tool(name, arguments, before_call=before_call)
     if result.isError:
         message = getattr(result.content[0], "text", "") if result.content else ""
-        raise QueryError(message or "GitHub PR 查询失败。")
+        # MCP 参数解码失败可能回显原始字段或值，不能把它带入历史或诊断。
+        if message.startswith("failed to deserialize parameters"):
+            raise QueryError("工具参数不符合内置清单，请核对字段、类型和取值范围。")
+        raise QueryError(message or "GitHub 仓库查询失败。")
     data = result.structuredContent
     # 兼容仅在文本块中返回 JSON 的 MCP 服务，两种形式都须通过同一套来源校验。
     if data is None and result.content:
         data = json.loads(result.content[0].text)
     if not valid_result(name, arguments, data):
-        raise QueryError("工具返回的 PR 数据或来源与查询不符。")
+        raise QueryError("工具返回的仓库数据或来源与查询不符。")
     return data
