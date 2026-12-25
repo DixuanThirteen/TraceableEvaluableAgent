@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { ChevronRight, Clock3 } from '@lucide/vue'
+import { targetLabel } from '../threads'
 import type { Chats } from '../useChats'
 import { eventLabel } from '../query'
 
@@ -15,7 +16,8 @@ const previous = computed(() => props.chat.steps.slice(0, -1).reverse())
 const number = ref('')
 const error = ref('')
 const tools: Record<string, string> = {
-  get_pr_overview: '读取 PR 概况', list_pr_files: '列出变更文件', list_pr_comments: '读取主讨论区',
+  search_work_items: '搜索 Issue 和 PR', get_issue: '读取 Issue 详情', get_commit: '读取提交详情', list_path_commits: '查询路径提交历史',
+  get_pr_overview: '读取 PR 概况', list_pr_files: '列出变更文件', list_pr_comments: '读取 PR 讨论与评审',
 }
 const matches = computed(() => !needsNumber.value || number.value.trim() === String(props.chat.attachment?.number))
 const blocked = computed(() => props.chat.cancelling || props.chat.responding || !seconds.value)
@@ -25,10 +27,10 @@ watch(() => budget.value?.ticket, () => {
 })
 async function respond(approve: boolean) {
   const attachment = props.chat.attachment
-  if (!attachment || blocked.value || (approve && !matches.value)) return
+  if ((!attachment && !props.chat.repository) || blocked.value || (approve && !matches.value)) return
   error.value = ''
   try {
-    await props.chat.decide(approve, needsNumber.value && approve ? Number(number.value) : attachment.number)
+    await props.chat.decide(approve, needsNumber.value && approve ? Number(number.value) : attachment?.number)
   } catch {
     error.value = '未能发送操作决定，请重试或停止任务。'
   }
@@ -43,8 +45,8 @@ async function respond(approve: boolean) {
       <span v-if="budget" class="trailing">剩余 {{ budget.remaining }}/{{ budget.limit }} 次工具调用</span>
       <span v-if="budget" class="clock"><Clock3 :size="13" />{{ seconds ? seconds + ' 秒' : '等待终态' }}</span>
     </div>
-    <form v-if="budget?.ticket != null && !budget.write && chat.attachment" @submit.prevent="respond(true)">
-      <p>{{ chat.attachment.repository }} #{{ chat.attachment.number }} · 确认后只读查询，结果交给 {{ chat.submittedModel || '本轮模型' }}。等待计入时限。</p>
+    <form v-if="budget?.ticket != null && !budget.write" @submit.prevent="respond(true)">
+      <p>{{ chat.attachment?.repository || chat.repository }}<template v-if="chat.attachment"> #{{ chat.attachment.number }}</template><template v-else-if="chat.target && chat.target.kind !== 'repository'"> · {{ targetLabel(chat.target) }}</template> · 确认后只读查询，结果交给 {{ chat.submittedModel || '本轮模型' }}。等待计入时限。</p>
       <label v-if="needsNumber">请补充已选 PR 编号
         <input v-model="number" class="field" inputmode="numeric" maxlength="10" placeholder="PR 编号" />
       </label>

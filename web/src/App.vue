@@ -75,7 +75,7 @@ onMounted(() => {
   window.addEventListener('sidebar-placement', syncCaption)
   void syncCaption()
   media.addEventListener('change', resize)
-  // 启动时只取侧栏摘要，用户选中会话后再读取每轮回答和 PR 证据。
+  // 启动时只取侧栏摘要，用户选中会话后再读取每轮回答和 仓库证据。
   void chats.refresh()
   void models.load()
 })
@@ -182,7 +182,7 @@ function taskShortcut(event: KeyboardEvent) {
         <template v-if="!models.ready && !models.busy" #empty>
           <section class="welcome">
             <p>{{ models.data ? '设置模型，开始对话' : '暂时无法读取模型设置' }}</p>
-            <div>配置后即可聊天和查询 PR。现在仍可浏览历史会话、工具清单和查询记录。</div>
+            <div>配置后即可聊天和查询仓库。现在仍可浏览历史会话、工具清单和查询记录。</div>
             <button class="primary" @click="showSettings = true"><Settings :size="15" />设置模型</button>
           </section>
         </template>

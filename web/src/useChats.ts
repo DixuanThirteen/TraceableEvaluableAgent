@@ -6,6 +6,15 @@ import { thinkingConflict, type Thinking } from './thinking'
 import type { ModelSettings } from './useModelSettings'
 import type { Operation, Selection, Snapshot, Thread, Turn } from './threads'
 
+function wantsRepositoryQuery(text: string) {
+  if (/刚才|上次|已有证据|上面|之前的|不要联网|不联网|不要查询|无需查询/.test(text)) return false
+  const reference = /#\s*\d+|(?:issue|pr|pull request)\s*\d+|\b[a-f0-9]{7,40}\b|\/(?:issues|pull)\/\d+/i
+  const history = /提交历史|修改历史|路径历史|贡献者|评审候选人|谁.{0,5}(?:改过|修改了).*(?:\.|\/|README)|commit history|contributors/i
+  const search = /搜|找|查|列|有哪|最近|最新|多少|未关闭|开放|待处理|open|closed|list|search|find/i
+  const items = /issue|pr\b|pull request|工单|工作项|缺陷|待办|合并请求|bug|问题单/i
+  return reference.test(text) || history.test(text) || (search.test(text) && items.test(text))
+}
+
 export function useChats(settings?: ModelSettings) {
   const threads = shallowRef<Thread[]>([])
   const id = ref('')
@@ -46,10 +55,22 @@ export function useChats(settings?: ModelSettings) {
   const listError = ref('')
   const pr = useQueries()
   const busy = computed(() => loading.value || changing.value || !!pending.value)
+  // 显式附件优先。已经绑定仓库后，含新对象或搜索条件的问题也可发起查询。
+  const queryTarget = computed<Selection | null>(() => {
+    const item = target.value
+    if (item) {
+      if (item.kind === 'range' || item.kind === 'run') return null
+      const { repository, kind, value, base, baseKind } = item
+      return { repository, kind, value, ...(base ? { base, baseKind } : {}) }
+    }
+    if (!repository.value || attachment.value || mixed.value) return null
+    return wantsRepositoryQuery(draft.value) ? { repository: repository.value, kind: 'repository', value: '' } : null
+  })
+  const withTools = computed(() => !!attachment.value || !!queryTarget.value)
   const selected = computed(() => thinking.value ?? settings?.defaultThinking ?? 'default')
   function conflict(value: Thinking) {
     if (!settings?.activeModel) return ''
-    return thinkingConflict(settings.activeModel.model, value, settings.capabilities, settings.generation, !!attachment.value)
+    return thinkingConflict(settings.activeModel.model, value, settings.capabilities, settings.generation, withTools.value)
   }
   const preflight = computed(() => conflict(selected.value))
   const canUseDefault = computed(() => selected.value !== 'default' && !conflict('default'))
@@ -64,10 +85,10 @@ export function useChats(settings?: ModelSettings) {
     if (retryable.value) error.value = ''
   }, { flush: 'sync' })
   const phase = computed(() => {
-    if (!attachment.value) return '正在等待模型回复'
+    if (!withTools.value) return '正在等待模型回复'
     if (pr.cancelling.value) return '正在取消查询'
     const last = pr.progress.value
-    return last ? eventLabel[last.kind] ?? '正在处理' : '正在启动 PR 查询'
+    return last ? eventLabel[last.kind] ?? '正在处理' : '正在启动仓库查询'
   })
   // 侧栏刷新和切换会话可以并发，各自只接受最后一次请求的结果。
   let revision = 0
@@ -133,7 +154,7 @@ export function useChats(settings?: ModelSettings) {
       id.value = next
       bound.value = snapshot.repository
       attachment.value = snapshot.kind === 'pr' ? { repository: snapshot.repository, number: Number(snapshot.value) } : null
-      target.value = ['pr', 'repository'].includes(snapshot.kind) ? null : snapshot
+      target.value = snapshot.kind === 'pr' ? null : snapshot
       error.value = ''
       await refresh()
       return true
@@ -174,13 +195,13 @@ export function useChats(settings?: ModelSettings) {
   async function requery(turn: Turn) {
     const task = turn.task
     const number = task && validatedNumber(task)
-    if (!task || task.needs_receipt || !number || busy.value || willFork(task.repository)) return
+    if (!task || task.needs_receipt || (!number && !task.target) || busy.value || willFork(task.repository)) return
     const saved = { draft: draft.value, attachment: attachment.value, target: target.value }
     draft.value = turn.prompt
-    attachment.value = { repository: task.repository, number, parentId: task.id }
-    target.value = null
+    attachment.value = number ? { repository: task.repository, number, parentId: task.id } : null
+    target.value = task.target ?? null
     const blocked = preflight.value
-    await send()
+    await send(task.id)
     if (saved.draft || saved.attachment || saved.target) {
       const failure = blocked || error.value
       draft.value = saved.draft
@@ -199,14 +220,14 @@ export function useChats(settings?: ModelSettings) {
     draft.value = text
   }
 
-  async function send() {
+  async function send(parentId?: string) {
     const prompt = draft.value.trim()
     if (busy.value || !prompt || preflight.value || mixed.value) return
     const threadId = id.value || crypto.randomUUID()
     submittedModel.value = settings?.activeModel?.model ?? ''
     pending.value = prompt
     error.value = ''
-    const attached = attachment.value
+    const attached = attachment.value ?? (queryTarget.value ? { repository: queryTarget.value.repository, target: queryTarget.value, parentId } : null)
     const submitted = inputRevision
     const modelRevision = settings?.data?.revision
     function reportFailure(detail: string) {
@@ -219,7 +240,7 @@ export function useChats(settings?: ModelSettings) {
       let answer: string
       let execution: Execution | undefined
       let snapshot: Snapshot | undefined
-      // 只有本轮附带 PR 才发起查询，普通追问沿用同一会话。
+      // 普通追问沿用同一会话，查询附件由桌面壳重新核验。
       if (attached) {
         task = await pr.submit(threadId, attached, prompt, thinking.value, modelRevision)
         answer = task.detail
@@ -283,7 +304,7 @@ export function useChats(settings?: ModelSettings) {
   }
 
   return reactive({
-    repository, selectedThread, mixed, willFork, bind, change, changing, requery, editDraft, target, keyword, drafts, positions, unsent,
+    repository, withTools, selectedThread, mixed, willFork, bind, change, changing, requery, editDraft, target, keyword, drafts, positions, unsent,
     id, threads, turns, replayCount, draft, attachment, pending, busy, loading, error, listError, phase,
     thinking, resetThinking: () => overrides.clear(), preflight, canUseDefault, retryable, useDefault,
     running: pr.running, cancelling: pr.cancelling, cancel, refresh, open, send, forget,

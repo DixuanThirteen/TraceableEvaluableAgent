@@ -33,12 +33,14 @@ const states = {
       <div>
         <span><GitBranch :size="14" />来源分支</span>
         <code>{{ pr.head_ref }}</code>
+        <bdi v-if="pr.head_sha">{{ pr.head_sha }}</bdi>
         <bdi>{{ pr.head_repo ?? '来源仓库不可用' }}</bdi>
       </div>
       <ArrowRight :size="19" aria-hidden="true" />
       <div>
         <span><GitBranch :size="14" />目标分支</span>
         <code>{{ pr.base_ref }}</code>
+        <bdi v-if="pr.base_sha">{{ pr.base_sha }}</bdi>
         <bdi>{{ pr.base_repo }}</bdi>
       </div>
     </div>

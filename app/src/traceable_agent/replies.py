@@ -2,7 +2,9 @@
 
 import re
 
-from .validation import TOOL_RESULTS
+from .catalog import REPO_TOOLS
+
+_READ_TOOLS = {tool.name for tool in REPO_TOOLS}
 
 # 部分服务会把分类块嵌入正文。缺少闭合标签时，从开始标签一直匹配到结尾。
 _BLOCK = re.compile(
@@ -76,7 +78,7 @@ def public_message(message: dict) -> dict:
         for call in visible["tool_calls"]:
             fn = call.get("function") if isinstance(call, dict) else None
             if isinstance(fn, dict) and (
-                not isinstance(fn.get("name"), str) or fn["name"] not in TOOL_RESULTS
+                not isinstance(fn.get("name"), str) or fn["name"] not in _READ_TOOLS
             ):
                 # 同一轮的自然语言可能逐字回显待审批正文。
                 visible.pop("content", None)

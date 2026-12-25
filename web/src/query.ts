@@ -1,3 +1,5 @@
+import { repositoryItem } from './repositoryItem'
+import type { Snapshot } from './threads'
 import type { Generation, Thinking } from './thinking'
 
 export interface Execution extends Generation {
@@ -35,6 +37,8 @@ export interface QueryEvent {
 }
 
 export interface Task extends TaskSummary {
+  target?: Snapshot
+  invalidEvidence?: boolean
   events: QueryEvent[]
 }
 
@@ -56,6 +60,10 @@ export interface Progress {
 export interface ChangedFile {
   filename: string
   previous_filename?: string
+  additions?: number
+  deletions?: number
+  patch?: string
+  patch_truncated?: boolean
   status: string
 }
 
@@ -65,6 +73,8 @@ export interface PullOverview {
   author: string
   state: 'open' | 'closed' | 'merged'
   draft: boolean
+  head_sha?: string
+  base_sha?: string
   head_ref: string
   base_ref: string
   head_repo: string | null
@@ -80,7 +90,17 @@ export interface PullOverview {
   comments: number
 }
 
+export const discussionLabels = { discussion: '主讨论区', reviews: '评审', inline: '行内讨论' }
+type Scope = keyof typeof discussionLabels
+const anchors = { discussion: 'issuecomment-', reviews: 'pullrequestreview-', inline: 'discussion_r' }
+
 export interface PullComment {
+  scope?: Scope
+  body_truncated?: boolean
+  path?: string
+  line?: number | null
+  original_line?: number | null
+  state?: string
   id: number
   author: string
   body: string
@@ -97,10 +117,19 @@ interface Evidence<T> {
   data: T
 }
 
+interface DiscussionGroup {
+  scope: Scope
+  page: number
+  step: number
+  data: PullComment[]
+  incomplete: boolean
+}
+
 interface QueryEvidence {
   overview?: Evidence<PullOverview>
   files?: Evidence<ChangedFile[]>
-  comments?: Evidence<PullComment[]>
+  comments?: Evidence<PullComment[]> & { scope?: Scope; groups?: DiscussionGroup[] }
+  repositoryItems?: { step: number; label: string; text: string; incomplete: boolean }[]
   invalid: boolean
 }
 
@@ -131,7 +160,7 @@ export function taskState(task: TaskSummary & { events?: QueryEvent[] }, verifie
 }
 
 export const eventLabel: Record<string, string> = {
-  started: '创建任务', validated: '核对 PR 编号', mcp_ready: '连接 MCP 服务',
+  started: '创建任务', validated: '核对查询对象', mcp_ready: '连接 MCP 服务',
   model_request: '发送模型请求', model_reply: '接收模型回复',
   tool_request: '调用查询工具', tool_result: '收到查询结果', error: '执行错误',
   needs_number: '等待补充 PR 编号', awaiting_confirmation: '等待确认',
@@ -193,7 +222,8 @@ function validOverview(value: unknown, repository: string): value is PullOvervie
   if (!value || typeof value !== 'object') return false
   // 来源可以是已删除的 fork，目标仓库始终需要与查询绑定一致。
   const pr = value as Record<string, unknown>
-  return nonempty(pr.title) && typeof pr.body === 'string' && nonempty(pr.author) &&
+  return [pr.head_sha, pr.base_sha].every(id => id === undefined || (nonempty(id) && /^[a-f0-9]{40}$/i.test(id))) &&
+    nonempty(pr.title) && typeof pr.body === 'string' && nonempty(pr.author) &&
     (pr.state === 'open' || pr.state === 'closed' || pr.state === 'merged') &&
     typeof pr.draft === 'boolean' && nonempty(pr.head_ref) && nonempty(pr.base_ref) &&
     (pr.head_repo === null || (nonempty(pr.head_repo) && validRepository(pr.head_repo))) &&
@@ -206,33 +236,53 @@ function validOverview(value: unknown, repository: string): value is PullOvervie
 
 function validFiles(value: unknown): value is ChangedFile[] {
   return Array.isArray(value) && value.length <= 100 && value.every(file =>
+    [file?.additions, file?.deletions].every(n => n === undefined || (Number.isSafeInteger(n) && n >= 0)) &&
+    (file?.patch === undefined || (typeof file.patch === 'string' && Array.from(file.patch).length <= 800)) &&
     nonempty(file?.filename) && nonempty(file.status) && Object.hasOwn(fileLabel, file.status) &&
     (nonempty(file.previous_filename) || (file.status !== 'renamed' && file.previous_filename == null)))
 }
 
-function validComments(value: unknown, source: string): value is PullComment[] {
+function validComments(value: unknown, source: string, scope: Scope): value is PullComment[] {
   // 评论 ID 可能超过 32 位，需保留完整精度才能核对同一 PR 的评论链接。
   return Array.isArray(value) && value.length <= 50 && value.every(comment =>
     Number.isSafeInteger(comment?.id) && comment.id > 0 && nonempty(comment.author) &&
-    typeof comment.body === 'string' && timestamp(comment.created_at) && timestamp(comment.updated_at) &&
-    comment.source_url === source + '#issuecomment-' + comment.id) &&
+    typeof comment.body === 'string' && Array.from(comment.body).length <= 1500 &&
+    (comment.body_truncated === undefined || typeof comment.body_truncated === 'boolean') && timestamp(comment.created_at) && timestamp(comment.updated_at) &&
+    (comment.scope ?? 'discussion') === scope &&
+    (scope !== 'reviews' || nonempty(comment.state)) &&
+    (scope !== 'inline' || (nonempty(comment.path) &&
+      [comment.line, comment.original_line].every(n => n === null || (Number.isSafeInteger(n) && n > 0)))) &&
+    comment.source_url === source + '#' + anchors[scope] + comment.id) &&
     new Set(value.map(comment => comment.id)).size === value.length
 }
 
 // 实时结果与本地回放共用此校验。即使模型总结失败，已核对的工具结果仍可展示。
 export function evidenceFor(task: Task): QueryEvidence {
-  const result: QueryEvidence = { invalid: false }
+  const result: QueryEvidence = { invalid: !!task.invalidEvidence }
   const pr = validatedNumber(task)
   let validated = false
-  for (const event of task.events) {
+  const groups = new Map<string, DiscussionGroup>()
+  for (const [step, event] of task.events.entries()) {
     if (event.kind === 'validated') validated = true
     if (event.kind !== 'tool_result') continue
     const payload = event.payload
+    if (task.target) {
+      // target 由桌面后端在逐项核验请求和来源后附加，不从历史事件中直接读取。
+      const item = validated && !task.invalidEvidence && sameRepository(task.target.repository, task.repository) &&
+        sameRepository(payload?.repository, task.repository) && repositoryItem(payload, step)
+      if (!item) result.invalid = true
+      else (result.repositoryItems ??= []).push(item)
+      continue
+    }
     const kinds = (['overview', 'files', 'comments'] as const).filter(key => payload && Object.hasOwn(payload, key))
     // 同类重试先移除旧证据，避免新结果校验失败后仍把旧数据当作最新结果。
     for (const key of kinds) delete result[key]
-    // 协议约定每次返回四个公共字段和一类工具数据。
-    if (kinds.length !== 1 || Object.keys(payload).length !== 5 || !validated || pr === null ||
+    if (kinds.includes('comments') && !payload.meta) groups.clear()
+    // 旧记录没有抓取时间和分页信息。新增元数据不能代替原有的来源校验。
+    const meta = payload?.meta as Record<string, unknown> | undefined
+    if (kinds.length !== 1 || Object.keys(payload).length !== (meta ? 6 : 5) ||
+      (meta && (!timestamp(meta.fetched_at) || !nonempty(meta.version) || !validPrNumber(meta.page) ||
+        (meta.next_page !== null && meta.next_page !== meta.page + 1))) || !validated || pr === null ||
       payload.pr_number !== pr || !sameRepository(payload.repository, task.repository) ||
       payload.source_url !== 'https://github.com/' + payload.repository + '/pull/' + pr ||
       typeof payload.incomplete !== 'boolean') {
@@ -243,14 +293,20 @@ export function evidenceFor(task: Task): QueryEvidence {
       repository: payload.repository, pr_number: pr, source_url: `https://github.com/${payload.repository}/pull/${pr}`,
       incomplete: payload.incomplete,
     }
+    const scope = (meta?.scope ?? 'discussion') as Scope
     if (kinds[0] === 'overview' && validOverview(payload.overview, source.repository)) {
       result.overview = { ...source, data: payload.overview }
     } else if (kinds[0] === 'files' && validFiles(payload.files)) {
       result.files = { ...source, data: payload.files }
-    } else if (kinds[0] === 'comments' && validComments(payload.comments, source.source_url)) {
-      result.comments = { ...source, data: payload.comments.map(comment => ({
-        ...comment, source_url: source.source_url + '#issuecomment-' + comment.id,
-      })) }
+    } else if (kinds[0] === 'comments' && typeof scope === 'string' && Object.hasOwn(anchors, scope) &&
+        validComments(payload.comments, source.source_url, scope)) {
+      // 同范围同页只保留最新结果，评审和行内讨论分别保留自己的来源步骤。
+      const page = typeof meta?.page === 'number' ? meta.page : 1
+      groups.set(scope + '/' + page, { scope, page, step, data: payload.comments, incomplete: source.incomplete })
+      const all = Array.from(groups.values())
+      result.comments = all.length === 1
+        ? { ...source, data: payload.comments, ...(meta ? { scope } : {}) }
+        : { ...source, groups: all, data: all.flatMap(group => group.data), incomplete: all.some(group => group.incomplete) }
     } else {
       result.invalid = true
     }

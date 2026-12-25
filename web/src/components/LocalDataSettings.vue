@@ -8,7 +8,7 @@ const emit = defineEmits<{ busy: [value: boolean]; changed: [removed: string[]] 
 const labels = { chat: '会话', audit: '审计', experiment: '实验', index: '索引', cache: '缓存' }
 type Category = keyof typeof labels
 const notes = {
-  chat: '按最后活动时间保留整段会话。删除会清除消息和普通问答用量，保留独立的 PR 证据和实验记录。',
+  chat: '按最后活动时间保留整段会话。删除会清除消息和普通问答用量，保留独立的 仓库证据和实验记录。',
   audit: '包含 PR 任务和旧版未分类的实验。删除会清除任务、事件、证据和用量。会话引用的任务及其来源受保护。',
   experiment: '按实验任务的开始时间保留。删除会清除对应的事件、证据和用量。',
   index: '仅删除本地索引文件，保留原始证据。',

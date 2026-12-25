@@ -87,7 +87,10 @@ defineExpose({ show })
         :base-kind="kind === 'file' ? baseKind : undefined"
         :base="kind === 'file' ? base : undefined" :placeholder="examples[kind]" :disabled="chat.changing" @submit="submit" />
     </div>
-    <p v-if="kind !== 'pr' && kind !== 'repository'" class="muted">发送时核对对象标识和版本，作为普通问答的上下文。不会把文件内容、正文或日志发送给模型。</p>
+    <p v-if="kind === 'range' || kind === 'run'" class="muted">仅使用对象标识和版本作为普通问答上下文，不读取差异或日志。</p>
+    <p v-else-if="kind === 'repository'" class="muted">直接提问即可搜索 Issue 和 PR，也可以指定编号、提交 SHA 或版本和路径。查询结果会发送给模型。</p>
+    <p v-else-if="kind === 'file'" class="muted">查询该版本的文件提交历史和贡献者，不读取文件全文。查询结果会发送给模型。</p>
+    <p v-else class="muted">模型将按问题调用只读工具。查询结果可能包含正文、评论和变更信息。</p>
     <p v-if="fork" class="fork">将为 {{ repo.trim() }} 新建聊天，当前草稿和证据留在原会话。</p>
     <p v-if="error" class="error-text" role="alert">{{ error }}</p>
     <footer>

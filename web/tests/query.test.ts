@@ -1,3 +1,4 @@
+import { factsFor } from '../src/taskEvidence'
 import { describe, expect, it } from 'vitest'
 import {
   duration, eventLabel, evidenceFor, fileLabel, formatTime, statusLabel, validatedNumber, validPrNumber,
@@ -77,6 +78,44 @@ describe('PR selection', () => {
 })
 
 describe('evidenceFor', () => {
+  it('retains separate sources for reviews and inline comments with the same ID', () => {
+    const meta = { fetched_at: task.started_at, version: '0.2.0', page: 1, next_page: null }
+    const review = tool({ meta: { ...meta, scope: 'reviews' }, comments: [{ ...comment, scope: 'reviews', state: 'APPROVED',
+      source_url: source.source_url + '#pullrequestreview-' + comment.id }] })
+    const inline = tool({ meta: { ...meta, scope: 'inline' }, comments: [{ ...comment, scope: 'inline', path: 'a', line: 1, original_line: null,
+      source_url: source.source_url + '#discussion_r' + comment.id }] })
+    const saved = { ...task, events: [validated, review, review, inline] }
+    const evidence = evidenceFor(saved)
+    expect(evidence.comments?.data.map(c => c.scope)).toEqual(['reviews', 'inline'])
+    expect(factsFor(saved, evidence).map(f => [f.label, f.step])).toEqual([['评审', 2], ['行内讨论', 3]])
+  })
+
+  it('checks versioned PR evidence and scoped GitHub anchors', () => {
+    const meta = { fetched_at: task.started_at, version: '0.2.0', page: 1, next_page: null }
+    const inline = { ...comment, scope: 'inline', path: 'src/file', line: null, original_line: 3,
+      source_url: source.source_url + '#discussion_r' + comment.id }
+    const events = [
+      validated,
+      tool({ meta, overview: { ...overview, head_sha: 'a'.repeat(40), base_sha: 'b'.repeat(40) } }),
+      tool({ meta: { ...meta, directories: { '.': 1 } }, files: [{ ...files[0], additions: 1, deletions: 0, patch: '+文', patch_truncated: false }] }),
+      tool({ meta: { ...meta, scope: 'inline' }, comments: [inline] }),
+    ]
+    const evidence = evidenceFor({ ...task, events })
+    expect(evidence.invalid).toBe(false)
+    expect(evidence.comments?.scope).toBe('inline')
+    expect(evidence.files?.data[0]?.patch).toBe('+文')
+    expect(evidence.overview?.data.base_sha).toBe('b'.repeat(40))
+    for (const invalid of [
+      tool({ meta: { ...meta, scope: 'reviews' }, comments: [inline] }),
+      tool({ meta: { ...meta, scope: 'inline' }, comments: [{ ...inline, source_url: comment.source_url }] }),
+      tool({ meta: { ...meta, next_page: 3 }, files }),
+      tool({ meta, files: [{ ...files[0], patch: 'x'.repeat(801) }] }),
+      tool({ meta, overview: { ...overview, head_sha: 'invalid' } }),
+    ]) {
+      expect(evidenceFor({ ...task, events: [validated, invalid] }).invalid).toBe(true)
+    }
+  })
+
   it('keeps paths, partial status and source from older file-only histories', () => {
     expect(evidenceFor({ ...task, events: [validated, result()] })).toEqual({
       files: { ...source, data: files }, invalid: false,

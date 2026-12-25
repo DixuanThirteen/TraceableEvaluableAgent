@@ -145,7 +145,7 @@ onMounted(async () => {
       </template>
       <template v-else-if="data">
         <div class="toolbar">
-          <p class="muted">聊天和 PR 查询共用设置，切换后从下一条消息生效。</p>
+          <p class="muted">聊天和 仓库查询共用设置，切换后从下一条消息生效。</p>
           <button class="primary trailing" :disabled="settings.busy" @click="edit(null)"><Plus :size="15" />新增配置</button>
         </div>
         <section v-for="profile in data.profiles" :key="profile.id" :class="{ chosen: profile.id === data.selectedId }">

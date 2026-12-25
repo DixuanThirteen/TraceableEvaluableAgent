@@ -32,13 +32,13 @@ class Registry:
         self._revisions = Counter()
         self._verified = {}
 
-    def register(self, service, specs, issues, connection=None):
+    def register(self, service, specs, issues, connection=None, version=None):
         self.modules.append(
             {
                 "id": service.id,
                 "module": service.module,
                 "issues": issues,
-                "tools": [t.entry() for t in specs.values()],
+                "tools": [t.entry(version) for t in specs.values()],
             }
         )
         for name, tool in specs.items():
@@ -144,7 +144,7 @@ async def _serve(service, expected, conflicts, token, ready, closing, registry):
                     ready.set_result(({}, ["服务标识或工具能力不匹配"], None))
                     return
                 specs, issues = reconcile(expected, await discover(session), conflicts)
-            ready.set_result((specs, issues, (session, key)))
+            ready.set_result((specs, issues, (session, key), info.serverInfo.version))
             await closing.wait()
     except Exception as error:  # noqa: BLE001 - 单个 MCP 子进程异常必须隔离。
         if not ready.done():

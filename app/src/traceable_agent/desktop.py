@@ -71,6 +71,11 @@ async def _query(history, request, started, stream, config):
         if reply.get("approve") is not True:
             run.record("declined", {"name": name})
             return False
+        if number is None:
+            if reply.get("number") is not None:
+                return False
+            run.record("confirmed", {"name": name})
+            return True
         if type(reply.get("number")) is not int or reply["number"] != number:
             from .services import QueryError
 
@@ -146,6 +151,7 @@ async def _query(history, request, started, stream, config):
             thread_id=request.get("thread_id"),
             parent_id=request.get("parent_id"),
             prompt=request.get("prompt"),
+            target=request.get("target"),
             review=review if interactive else None,
             full=request.get("full") is True,
             approve_write=approve_write if interactive else None,

@@ -1,6 +1,7 @@
 import { Channel, invoke } from '@tauri-apps/api/core'
 import { ref, shallowRef } from 'vue'
 import { validPrNumber, validRepository, type Progress, type Task } from './query'
+import type { Selection } from './threads'
 import type { Thinking } from './thinking'
 
 export interface Attachment { repository: string; number: number; parentId?: string }
@@ -16,12 +17,12 @@ export function useQueries() {
   const responding = ref(false)
   let revision = 0
 
-  async function submit(threadId: string, attachment: Attachment, prompt: string, thinking?: Thinking, modelRevision?: string): Promise<Task> {
-    if (running.value) throw new Error('已有 PR 查询正在执行。')
+  async function submit(threadId: string, attachment: Attachment | { repository: string; target: Selection; parentId?: string }, prompt: string, thinking?: Thinking, modelRevision?: string): Promise<Task> {
+    if (running.value) throw new Error('已有仓库查询正在执行。')
     const repository = attachment.repository.trim()
     const question = prompt.trim()
     if (!threadId.trim() || !question) throw new Error('请在会话中输入查询问题。')
-    if (!validRepository(repository) || !validPrNumber(attachment.number)) {
+    if (!validRepository(repository) || ('number' in attachment && !validPrNumber(attachment.number))) {
       throw new Error('请检查附件中的 GitHub 仓库和 PR 编号。')
     }
 
@@ -46,9 +47,10 @@ export function useQueries() {
         responding.value = false
       })
       return await invoke<Task>('query_pr', {
-        threadId, repository, prNumber: attachment.number, question, thinking, modelRevision, onProgress,
+        threadId, repository, question, thinking, modelRevision, onProgress,
+        ...('number' in attachment ? { prNumber: attachment.number } : { target: attachment.target }),
         ...(attachment.parentId ? { parentId: attachment.parentId } : {}),
-        ...(full.value ? { full: true } : {}),
+        ...(full.value && 'number' in attachment ? { full: true } : {}),
         ...(confirmTools.value ? { confirmTools: true } : {}),
       })
     } finally {

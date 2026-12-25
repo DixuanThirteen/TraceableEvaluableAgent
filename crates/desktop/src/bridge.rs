@@ -487,7 +487,7 @@ assert 'synthetic-check' not in str(sys.argv) + str(os.environ)
             data: data.clone(),
         };
         let tools = agent.read(json!({"action":"pr_tools"})).await.unwrap();
-        assert_eq!(tools.as_array().unwrap().len(), 3);
+        assert_eq!(tools.as_array().unwrap().len(), 7);
 
         // 本机端口保持监听但不回复，确保取消与中断发生在 MCP 就绪之后，且不会访问外网。
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

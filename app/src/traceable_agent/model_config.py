@@ -140,7 +140,7 @@ class ModelConfig:
 
     def validate_tools(self) -> None:
         if self.capabilities.tools == "unsupported":
-            raise ModelConfigError("当前模型不支持工具调用，请切换模型再查询 PR。")
+            raise ModelConfigError("当前模型不支持工具调用，请切换模型再查询仓库。")
         if self.capabilities.tools == "defaultOnly" and self.thinking != "default":
             raise ModelConfigError("该模型仅在跟随模型默认时支持工具调用。")
 

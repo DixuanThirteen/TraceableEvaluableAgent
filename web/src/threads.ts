@@ -19,6 +19,7 @@ export interface Turn { prompt: string; answer: string; task: Task | null; execu
 export type Operation = 'rename' | 'pinned' | 'archived' | 'delete'
 
 export function targetLabel(item: Snapshot, full = false) {
+  if (item.kind === 'repository') return '查询 ' + item.repository
   const hash = (sha?: string) => full ? sha : sha?.slice(0, 8)
   const name = (type?: Revision, value?: string) => type ? kinds[type] + ' ' + value : value
   const base = name(item.baseKind, item.base)

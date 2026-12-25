@@ -172,7 +172,7 @@ async function submit(action: 'list' | 'save') {
                 <option v-for="(label, value) in tools" :key="value" :value="value">{{ label }}</option>
               </select>
               <small v-if="fields.capabilities.tools === 'unsupported'" class="rebind">此配置只能用于普通聊天。</small>
-              <small v-else-if="fields.capabilities.tools === 'defaultOnly'">查询 PR 前需要切回「跟随模型默认」。</small>
+              <small v-else-if="fields.capabilities.tools === 'defaultOnly'">查询仓库 前需要切回「跟随模型默认」。</small>
             </label>
             <label class="check sampling">
               <input type="checkbox" v-model="fields.capabilities.sampling" />支持采样参数
