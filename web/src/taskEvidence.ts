@@ -94,6 +94,11 @@ export function taskItems(task: Task): Fact[] {
         if (text(p.id) && text(p.status) && text(p.target)) {
           const sent = task.events.find(e => e.kind === 'write_dispatched' && e.payload?.id === p.id)
           if (sent && (sent.payload.name !== p.name || sent.payload.target !== p.target)) break
+          if (p.name === 'rerun_job') {
+            if (sent && !task.needs_receipt && (p.status === 'accepted' || p.status === 'failed'))
+              add('重跑回执', (p.status === 'accepted' ? 'GitHub 已受理，最终状态见新尝试' : '重跑请求未成功') + '\n' + p.target)
+            break
+          }
           add('投递回执', p.id + ' · ' + p.status + ' · ' + p.target)
         }
         break

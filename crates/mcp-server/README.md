@@ -1,12 +1,12 @@
 # 代码仓库 MCP 服务
 
-v0.2.0 提供七个只读工具。在仓库根目录运行 `cargo build --locked -p traceable-mcp-server` 和 `uv sync --locked --project app`，再运行 `uv run --locked --project app traceable-agent tools` 检查本机清单。完整示例见[使用指南](../../docs/使用指南.md#从-issue-追到变更和评审人)。
+v0.2.1 提供七个只读仓库工具和四个 CI 工具。在仓库根目录运行 `cargo build --locked -p traceable-mcp-server` 和 `uv sync --locked --project app`，再运行 `uv run --locked --project app traceable-agent tools` 检查本机清单。完整示例见[使用指南](../../docs/使用指南.md#从-issue-追到变更和评审人)。
 
-Windows 调试构建的 stdio 入口为 `target/debug/traceable-mcp-server.exe`。标准输出只传 MCP 协议消息。客户端先初始化，再通过 `tools/list` 查看参数定义，通过 `tools/call` 调用。应用内置清单另列出版本、结果字段、幂等性、常见错误与重试建议。两种模式均无写入工具。
+Windows 调试构建的 stdio 入口为 `target/debug/traceable-mcp-server.exe`。标准输出只传 MCP 协议消息。客户端先初始化，再通过 `tools/list` 查看参数定义，通过 `tools/call` 调用。应用内置清单另列出版本、结果字段、幂等性、常见错误与重试建议。默认只读，完整模式额外提供需要单次审批的重跑工具。
 
 ## 参数与证据
 
-所有工具需要 `repository`，格式为 `owner/repo`。由调用程序绑定仓库。PR 和 Issue 编号均为 1 到 2147483647 的整数。除 R01 外，均可传 `page`，从 1 开始，默认 1。
+所有工具需要 `repository`，格式为 `owner/repo`。由调用程序绑定仓库。PR 和 Issue 编号均为 1 到 2147483647 的整数。R02–R07 可传 `page`，从 1 开始，默认 1。
 
 | 工具 | 其他参数 | 返回内容及限制 |
 | --- | --- | --- |
@@ -29,7 +29,18 @@ Windows 调试构建的 stdio 入口为 `target/debug/traceable-mcp-server.exe`�
 
 有下一页、查询后续页、正文被截断、检索未完成或条目数与预期不符时，`incomplete` 可能为真。`meta.next_page` 为空只表示不能继续翻页，不能证明正文已完整返回。工具失败时检查 `isError` 和错误说明。
 
-服务默认匿名读取公开仓库，不自动重试或跟随重定向。桌面端授权后，Agent 用 `--github-stdin` 启动独立子进程，在 MCP 初始化前传入本机凭据帧。令牌仅用于固定 GitHub API，读取前检查仓库公开性。遇到 403 或 429 请检查权限或额度，额度耗尽时根据提示等待恢复。
+使用同一可执行文件的 `--ci` 参数启动独立的 `traceable-ci` 服务。它与仓库服务共享 GitHub 客户端及公开仓库校验。桌面和 CLI 通过 Agent 绑定仓库，模型不能提交令牌、批准或运行模式。
+
+| 工具 | 业务参数 | 返回与范围 |
+| --- | --- | --- |
+| C01 `list_runs` | 可选 `head_sha`、`branch`、`workflow`（文件名或数字 ID 字符串）、`status`、`page` | `runs` 含运行 ID、尝试号、SHA、状态、结论及工作流和尝试链接，每页 20 条 |
+| C02 `list_run_jobs` | `run_id`、`attempt`（默认 0 取最新）、`failed_only`、`page` | `run` 和 `jobs`，按指定尝试分页后过滤，每页 20 条，每个作业最多 100 个步骤，每页最多为 4 个作业各查 10 条注释 |
+| C03 `get_job_log_excerpt` | `job_id`、`step`、`context`（0–10，默认 3） | `log` 含行号、脱敏片段及可用状态。只向允许的 HTTPS 存储域发起一次无令牌下载。不会保存临时地址 |
+| C04 `rerun_job` | 模型只提交 `job_id`，Agent 绑定已选运行、尝试、SHA 与仓库 | 仅完整模式启用。服务核销一次性审批并复核最新状态，201 仅表示受理。Agent 保存回执并通过 C02 只读回查，禁止自动重发 |
+
+详见[排查和重跑 GitHub Actions](../../docs/使用指南.md#排查和重跑-github-actions)。
+
+仓库服务默认匿名读取公开仓库，不自动重试或跟随重定向。桌面端授权后，Agent 用 `--github-stdin` 启动独立子进程，在 MCP 初始化前传入本机凭据帧。令牌仅用于固定 GitHub API，读取前检查仓库公开性。遇到 403 或 429 请检查权限或额度，额度耗尽时根据提示等待恢复。
 
 ## 复验
 

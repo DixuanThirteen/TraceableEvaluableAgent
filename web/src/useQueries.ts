@@ -50,7 +50,7 @@ export function useQueries() {
         threadId, repository, question, thinking, modelRevision, onProgress,
         ...('number' in attachment ? { prNumber: attachment.number } : { target: attachment.target }),
         ...(attachment.parentId ? { parentId: attachment.parentId } : {}),
-        ...(full.value && 'number' in attachment ? { full: true } : {}),
+        ...(full.value && ('number' in attachment || (attachment.target.kind === 'run' && !attachment.parentId)) ? { full: true } : {}),
         ...(confirmTools.value ? { confirmTools: true } : {}),
       })
     } finally {

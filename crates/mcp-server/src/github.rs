@@ -1,4 +1,5 @@
 // 桌面 PR 选择框和 MCP 工具共用公开仓库校验、HTTP 客户端和错误处理。
+pub mod ci;
 mod commits;
 mod details;
 mod work_items;
@@ -301,7 +302,11 @@ impl GitHub {
                 }
             })?;
         if response.status() != StatusCode::OK {
-            return Err(http_error(response.status(), response.headers()));
+            let mut error = http_error(response.status(), response.headers());
+            if !self.authenticated && exhausted(response.status(), response.headers()) {
+                error.push_str("当前使用匿名额度，也可在设置中授权 GitHub 后重查。");
+            }
+            return Err(error);
         }
         Ok(response)
     }
@@ -428,23 +433,42 @@ fn reset_time(headers: &header::HeaderMap) -> Option<String> {
     Some(local.strftime("%Y-%m-%d %H:%M:%S").to_string())
 }
 
-fn http_error(status: StatusCode, headers: &header::HeaderMap) -> String {
-    // 403 也可能由访问权限引起，只有剩余额度明确为零时才提示重置时间。
-    if matches!(
+fn exhausted(status: StatusCode, headers: &header::HeaderMap) -> bool {
+    matches!(
         status,
         StatusCode::FORBIDDEN | StatusCode::TOO_MANY_REQUESTS
     ) && headers
         .get("x-ratelimit-remaining")
         .is_some_and(|value| value == "0")
-    {
-        let retry = match reset_time(headers) {
-            Some(time) => format!("请在 {time}（北京时间 UTC+8）后重试。"),
-            None => "请稍后重试。".to_owned(),
-        };
-        return format!(
-            "GitHub HTTP {}：API 请求额度已用尽。{retry}",
-            status.as_u16()
-        );
+}
+
+fn http_error(status: StatusCode, headers: &header::HeaderMap) -> String {
+    // 403 也可能是权限不足。仅使用明确的限流信号，不回显响应正文或原始头部。
+    if matches!(
+        status,
+        StatusCode::FORBIDDEN | StatusCode::TOO_MANY_REQUESTS
+    ) {
+        let delay = headers
+            .get(header::RETRY_AFTER)
+            .and_then(|value| value.to_str().ok()?.parse::<u32>().ok())
+            .filter(|seconds| *seconds > 0);
+        let quota = exhausted(status, headers);
+        if quota || delay.is_some() {
+            let reason = if quota {
+                "API 请求额度已用尽"
+            } else {
+                "请求触发 GitHub API 速率限制"
+            };
+            let retry = match (delay, reset_time(headers).filter(|_| quota)) {
+                (Some(seconds), Some(time)) => {
+                    format!("请至少等待 {seconds} 秒，并在 {time}（北京时间 UTC+8）后重试。")
+                }
+                (None, Some(time)) => format!("请在 {time}（北京时间 UTC+8）后重试。"),
+                (Some(seconds), None) => format!("请至少等待 {seconds} 秒后重试。"),
+                _ => "请稍后重试。".to_owned(),
+            };
+            return format!("GitHub HTTP {}：{reason}。{retry}", status.as_u16());
+        }
     }
     let reason = match status {
         StatusCode::UNAUTHORIZED => "令牌无效或已过期，请在设置中替换或清除 GitHub 令牌。",
@@ -698,6 +722,26 @@ mod tests {
         assert!(error.contains("额度已用尽") && !error.contains("private"));
         headers.insert("x-ratelimit-remaining", "10".parse().unwrap());
         assert!(!http_error(StatusCode::FORBIDDEN, &headers).contains("额度"));
+    }
+
+    #[test]
+    fn honors_retry_after_without_confusing_ordinary_permission_errors() {
+        let mut headers = header::HeaderMap::new();
+        headers.insert(header::RETRY_AFTER, "12".parse().unwrap());
+        for status in [StatusCode::FORBIDDEN, StatusCode::TOO_MANY_REQUESTS] {
+            let message = http_error(status, &headers);
+            assert!(message.contains("速率限制") && message.contains("等待 12 秒"));
+        }
+        assert!(!http_error(StatusCode::UNAUTHORIZED, &headers).contains("等待"));
+        headers.insert("x-ratelimit-remaining", "0".parse().unwrap());
+        headers.insert("x-ratelimit-reset", "1704067200".parse().unwrap());
+        let both = http_error(StatusCode::FORBIDDEN, &headers);
+        assert!(both.contains("等待 12 秒") && both.contains("2024-01-01 08:00:00"));
+        headers.clear();
+        for bad in ["-1", "private", "0"] {
+            headers.insert(header::RETRY_AFTER, bad.parse().unwrap());
+            assert!(http_error(StatusCode::FORBIDDEN, &headers).contains("访问受限"));
+        }
     }
 
     #[test]

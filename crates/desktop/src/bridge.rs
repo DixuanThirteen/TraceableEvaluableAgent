@@ -266,8 +266,8 @@ impl Agent {
         progress: impl Fn(Progress) -> Result<(), &'static str>,
     ) -> Result<Value, String> {
         config.check_tools()?;
-        // PR 总预算与 Python 一致。另留 5 秒给 SQLite 落盘和 MCP 退出。
-        let limit = Duration::from_secs(60.max(config.timeout_seconds() + 15) + 5);
+        // 外层防挂起上限覆盖 CI 的额外 120 秒和 5 秒清理时间。各任务的实际预算由 Agent 执行。
+        let limit = Duration::from_secs(60.max(config.timeout_seconds() + 15) + 125);
         request["model_config"] = config.into_agent_request();
         exchange(
             &mut self.command(Entry::Desktop),

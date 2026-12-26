@@ -1,7 +1,7 @@
 // 在生产构建上复测 Alt+End。用 iframe 固定内容尺寸，排除浏览器窗口边框的影响。
 // npm.cmd --prefix web run build 后执行 node web/tests/task-viewport.mjs
 import { execFile } from 'node:child_process'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -10,7 +10,7 @@ import { promisify } from 'node:util'
 const chrome = process.env.CHROME_PATH || 'C:/Program Files/Google/Chrome/Application/chrome.exe'
 const dist = new URL('../dist/', import.meta.url)
 
-function scenario(receipts, github) {
+function scenario(receipts, github, picker) {
   const repository = 'Demo/Code'
   const threads = ['first', 'second'].map(id => ({
     id, title: id, updated_at: '2026-12-23T00:00:00Z', turns: 1, pinned: false, archived: false,
@@ -36,7 +36,13 @@ function scenario(receipts, github) {
       has_result: id === 'failed',
     } }
   }
-  let pending
+  let pending, advance, finish
+  const pages = []
+  const sha = 'a1b2c3d4'.repeat(5)
+  const selection = {
+    branch: 'main', tag: 'v1.3', commit: sha, run: '32819472913',
+  }
+  let bound
   const decisions = []
   let connects = 0
   let tokenPages = 0
@@ -64,6 +70,26 @@ function scenario(receipts, github) {
         environment: { model: 'mock', origin: 'process', baseUrl: 'https://mock.test/v1' },
       }
       if (command === 'chat_threads') return threads
+      if (command === 'selection_options') {
+        pages.push(args)
+        const { kind, value } = args.target
+        if (kind === 'file') return {
+          items: value ? [{ value: 'src/index.ts', label: '', directory: false }]
+            : [{ value: 'src', label: '', directory: true }], more: false,
+        }
+        if (kind in selection) return {
+          items: [{ value: args.page === 1 ? selection[kind] : 'release/next', label: '', directory: false }],
+          more: kind === 'branch' && args.page === 1,
+        }
+        return { items: [{ value: '81', label: '修复字号' }, { value: '72', label: '更新说明' }], more: false }
+      }
+      if (command === 'bind_repository') {
+        bound = args.target
+        return bound
+      }
+      if (command === 'list_pull_requests') return {
+        items: [{ number: 23, state: 'merged', title: '合并测试' }], has_more: false,
+      }
       if (command === 'get_github_settings') return { mode: 'anonymous', deviceFlow }
       if (command === 'open_github_token_page') {
         tokenPages++
@@ -106,12 +132,21 @@ function scenario(receipts, github) {
       const steps = ['started', 'validated', 'mcp_ready', 'model_request', 'model_reply',
         'awaiting_confirmation', 'confirmed', 'tool_request', 'tool_result', 'model_request',
         'model_reply', 'needs_number']
-      steps.forEach((kind, step) => args.onProgress.onmessage({
-        task_id: 'new', kind,
-        budget: { step, tool: 'list_pr_files', limit: 2, remaining: 1, milliseconds: 50000,
-          ticket: kind === 'needs_number' ? 123 : null },
-      }))
-      return new Promise(() => {})
+      let previous = 0
+      advance = end => {
+        while (previous <= end) {
+          const step = previous++
+          const kind = steps[step]
+          pending.onmessage({
+            task_id: 'new', kind,
+            budget: { step, tool: step >= 5 && step <= 8 || step === 11 ? 'list_pr_files' : null,
+              limit: 2, remaining: step < 7 ? 2 : 1, milliseconds: 50000,
+              ticket: kind === 'needs_number' ? 123 : null },
+          })
+        }
+      }
+      advance(4)
+      return new Promise(resolve => { finish = resolve })
     },
   }
 
@@ -205,6 +240,136 @@ function scenario(receipts, github) {
       return
     }
     await click('.thread')
+    if (picker) {
+      const dialog = '.pr-dialog[open] '
+      const trigger = dialog + '.pr-trigger'
+      const submit = dialog + 'footer .primary'
+      const issue = dialog + '.kinds button:nth-child(2)'
+      const search = dialog + '[aria-label="搜索 Issue 编号或标题"]'
+      await click('.composer .plus-button')
+      const pr = get(trigger).getBoundingClientRect()
+      await click(issue)
+      const box = get(trigger).getBoundingClientRect()
+      if (box.width !== pr.width || box.left !== pr.left || !get(trigger).innerText.includes('选择 Issue') ||
+          get(trigger).ariaExpanded !== 'false' || pages.length || !get(submit).disabled ||
+          document.querySelector(dialog + '.attachment-fields input:not([required]), ' + dialog + '.pr-menu')) {
+        throw new Error('Issue initial layout')
+      }
+      await click(trigger)
+      if (pages.length !== 1 || pages[0].target.kind !== 'issue' ||
+          pages[0].target.repository !== repository || document.activeElement !== get(search) ||
+          get(dialog).scrollWidth > get(dialog).clientWidth + 1) throw new Error('Issue list')
+      get(search).value = '字号'
+      get(search).dispatchEvent(new Event('input', { bubbles: true }))
+      await sleep()
+      if (document.querySelectorAll(dialog + '[role=option]').length !== 1) throw new Error('Issue filter')
+      await click(dialog + '[role=option]')
+      if (!get(trigger).innerText.includes('#81') || get(submit).disabled || document.querySelector(search)) {
+        throw new Error('Issue selection')
+      }
+      await click(submit)
+      await click('.composer [title="Issue 81"]')
+      if (!get(trigger).innerText.includes('#81') || pages.length !== 1) throw new Error('Issue reopen')
+      await click(dialog + '.kinds button:first-child')
+      if (!get(trigger).innerText.includes('选择 PR') || !get(submit).disabled) throw new Error('Issue leaked into PR')
+      await click(issue)
+      await click(trigger)
+      get(search).value = '#12038'
+      get(search).dispatchEvent(new Event('input', { bubbles: true }))
+      await sleep()
+      await key('Enter', false)
+      if (!get(trigger).innerText.includes('#12038')) throw new Error('Issue exact number')
+      const field = get(dialog + 'input[required]')
+      field.value = 'other/owner'
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+      await sleep()
+      if (!get(submit).disabled || !get(trigger).innerText.includes('选择 Issue')) throw new Error('Issue reset')
+      field.value = repository
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+      await sleep()
+      const tab = index => click(dialog + '.kinds button:nth-child(' + index + ')')
+      const option = dialog + '[role=option]'
+      const second = dialog + '.pr-picker:last-child .pr-trigger'
+      const checkClosed = () => {
+        if (document.querySelector(dialog + '.pr-menu') || get(dialog).scrollWidth > get(dialog).clientWidth + 1) {
+          throw new Error('menu still open or clipped')
+        }
+      }
+      await tab(1)
+      await click(trigger)
+      if (!get(option).innerText.includes('已合并')) throw new Error('PR state')
+      await click(option)
+      if (!get(trigger).innerText.includes('#23')) throw new Error('PR choice')
+      for (const [index, kind] of ['commit', 'branch', 'tag', 'run'].entries()) {
+        const before = pages.length
+        await tab(index + 3)
+        checkClosed()
+        const rect = get(trigger).getBoundingClientRect()
+        if (pages.length !== before || !get(submit).disabled || rect.left !== pr.left || rect.width !== pr.width ||
+            document.querySelector(dialog + '.attachment-fields input:not([required])')) throw new Error(kind + ' initial')
+        await click(trigger)
+        if (pages.length !== before + 1 || pages.at(-1).target.kind !== kind ||
+            document.activeElement !== get(dialog + '[role=combobox]')) throw new Error(kind + ' load')
+        if (kind === 'branch') {
+          await click(dialog + '.pr-menu footer button')
+          if (pages.at(-1).page !== 2 || document.querySelectorAll(option).length !== 2) throw new Error('pagination')
+        }
+        await key('ArrowDown', false)
+        await key('Enter', false)
+        checkClosed()
+        if (!get(trigger).innerText.includes(selection[kind]) || get(submit).disabled) throw new Error(kind + ' choice')
+      }
+      const before = pages.length
+      await tab(7)
+      if (pages.length !== before || !get(second).disabled) throw new Error('file needs version')
+      await click(trigger)
+      await click(option)
+      await click(second)
+      const file = pages.at(-1).target
+      if (file.kind !== 'file' || file.base !== 'main' || file.baseKind !== 'branch') throw new Error('file version')
+      await click(option)
+      if (pages.at(-1).target.value !== 'src' || !get(submit).disabled) throw new Error('directory')
+      await click(dialog + '.revision button')
+      if (pages.at(-1).target.value) throw new Error('parent directory')
+      await click(option)
+      await click(option)
+      if (!get(second).innerText.includes('src/index.ts') || get(submit).disabled) throw new Error('file path')
+      await click(trigger)
+      await click(dialog + '.revision button:nth-child(2)')
+      await key('Escape', false)
+      checkClosed()
+      if (get(submit).disabled || !get(trigger).innerText.includes('main')) throw new Error('cancel version change')
+      await click(trigger)
+      await click(dialog + '.revision button:nth-child(2)')
+      await click(option)
+      if (!get(submit).disabled || !get(trigger).innerText.includes('v1.3')) throw new Error('file invalidation')
+      await click(second)
+      const path = get(dialog + '[role=combobox]')
+      path.value = 'docs/guide.md'
+      path.dispatchEvent(new Event('input', { bubbles: true }))
+      await sleep()
+      await key('Enter', false)
+      await click(submit)
+      if (bound.kind !== 'file' || bound.baseKind !== 'tag' || bound.base !== 'v1.3' || bound.value !== 'docs/guide.md') {
+        throw new Error('file binding')
+      }
+      await click('.composer .plus-button')
+      const count = pages.length
+      await tab(8)
+      if (count !== pages.length || !get(submit).disabled) throw new Error('range initial')
+      await click(trigger)
+      await click(dialog + '.revision button:nth-child(2)')
+      await click(option)
+      if (!get(submit).disabled) throw new Error('range missing end')
+      await click(second)
+      await click(dialog + '.revision button:nth-child(3)')
+      await click(option)
+      checkClosed()
+      await click(submit)
+      if (bound.kind !== 'range' || bound.baseKind !== 'tag' || bound.base !== 'v1.3' ||
+          bound.valueKind !== 'commit' || bound.value !== sha) throw new Error('range binding')
+      return
+    }
     if (receipts) {
       const [failed, mixedCase, good] = document.querySelectorAll('article.result')
       if (!good?.innerText.includes('投递回执')) throw new Error('正常回执不可见')
@@ -228,16 +393,38 @@ function scenario(receipts, github) {
     const input = get('textarea')
     input.value = 'test'
     input.dispatchEvent(new Event('input', { bubbles: true }))
-    input.focus()
     await sleep()
+    // 原生 dialog 的延迟 close 事件会把焦点还给工具按钮。
+    // 聚焦和按键放在同一个任务中，让 Enter 确实发给输入框。
+    input.focus()
+    if (document.activeElement !== input) throw new Error('composer focus')
     await key('Enter', false)
-    // 首次启动时 Vue 可能尚未完成渲染，最多再等 800ms，仍缺少节点则失败。
-    for (let i = 0; i < 10 && !document.querySelector('.task-progress summary'); i++) await sleep()
-    await click('.task-progress summary')
+    const live = '.task-progress .execution-path '
+    const rows = () => [...document.querySelectorAll(live + 'li')].map(li => li.dataset.step).join()
+    const thought = '.controls button:first-of-type'
+    const tools = '.controls button:last-of-type'
+    // 首次加载查询组件时，等待首批事件完成渲染。
+    for (let i = 0; i < 10 && !rows(); i++) await sleep()
+    if (rows() !== '0,1,2,3' || get(live).innerText.includes('list_pr_files')) throw new Error('first steps')
+    advance(7)
+    await sleep()
+    if (rows() !== '0,1,2,3,4,5,6' || !get(live + tools).innerText.includes('1') ||
+        !get(live).innerText.includes('list_pr_files')) throw new Error('tool request')
+    await click(live + thought)
+    advance(10)
+    await sleep()
+    if (rows() !== '4,5,6,7') throw new Error('hidden thought')
+    await click(live + tools)
+    if (rows()) throw new Error('both closed')
+    await click(live + thought)
+    if (rows() !== '0,1,2,3,8,9') throw new Error('hidden tools')
+    await click(live + tools)
+    advance(11)
+    await sleep()
     await key('ArrowDown')
     if (get('.task-progress').getClientRects().length) throw new Error('history switch')
     await key('End')
-    if (!get('.task-progress details').open) throw new Error('collapsed')
+    if (rows() !== '0,1,2,3,4,5,6,7,8,9,10') throw new Error('collapsed')
     if (!get('.task-progress [aria-current=step]').innerText.includes('第 11 步')) throw new Error('step')
     const region = get('.task-progress').closest('.conversation').getBoundingClientRect()
     for (const item of ['[aria-current=step]', 'input', 'button.primary']) {
@@ -250,8 +437,10 @@ function scenario(receipts, github) {
     }
     for (const ticket of [124, 125]) {
       pending.onmessage({ task_id: 'new', kind: 'awaiting_confirmation',
-        budget: { step: 12, tool: 'note', limit: 2, remaining: 1, milliseconds: 50000, ticket,
-          write: { reason: '添加备注', target: 'Demo/Code#42', content: '<b>原样</b>'.repeat(150), impact: '仅测试' } },
+        budget: { step: 12, tool: ticket === 125 ? 'rerun_job' : 'note', limit: 8, remaining: 6, milliseconds: 50000, ticket,
+          write: ticket === 125 ? { reason: '重跑失败作业', target: 'https://github.com/Demo/Code/actions/runs/19/job/32',
+            content: '运行 19 · 第 2 次尝试\nSHA ' + sha + '\n失败作业 test (32)', impact: '会重跑下游作业' }
+            : { reason: '添加备注', target: 'Demo/Code#42', content: '<b>原样</b>'.repeat(150), impact: '仅测试' } },
       })
       await sleep()
       const modal = 'dialog[aria-labelledby="write-title"][open] '
@@ -262,12 +451,49 @@ function scenario(receipts, github) {
         throw new Error('write preview')
       }
       if (ticket === 124) await click(modal + '[aria-label="关闭并拒绝"]')
-      else { allow.click(); allow.click(); await sleep() }
+      else {
+        if (!get(modal + 'pre').textContent.includes(sha) || !get(modal + '.impact').textContent.includes('下游')) {
+          throw new Error('CI approval details')
+        }
+        allow.click(); allow.click(); await sleep()
+      }
       pending.onmessage({ task_id: 'new', kind: 'confirmed' })
       await sleep()
     }
     if (decisions.length !== 2 || decisions[0].approve || !decisions[1].approve ||
         decisions[1].ticket !== 125 || decisions[1].number != null) throw new Error('decision')
+    for (const [kind, label] of [['rerun_accepted', '已受理'], ['rerun_running', '运行中'], ['rerun_completed', '已结束']]) {
+      pending.onmessage({ task_id: 'new', kind })
+      await sleep()
+      if (!get('.task-progress p[role="status"]').textContent.includes(label)) throw new Error('CI progress ' + kind)
+    }
+    const binding = { repository, pr_number: 42 }
+    const events = [
+      ['validated', binding], ['mcp_ready', {}], ['model_request', { messages: ['private-prompt'] }],
+      ['model_reply', { reasoning_content: 'private-reply', tool_calls: [{}] }],
+      ['tool_request', { name: 'list_pr_files', arguments: binding }],
+      ['tool_result', { ...binding, source_url: 'https://github.com/Demo/Code/pull/42',
+        incomplete: false, files: [{ filename: 'example.go', status: 'modified' }] }],
+      ['model_request', {}], ['model_reply', {}],
+    ].map(([kind, payload]) => ({ kind, payload, elapsed_ms: 5 }))
+    finish({ ...task, id: 'new', events, elapsed_ms: 4321 })
+    await sleep()
+    const result = '.message-list > .result:last-child '
+    const path = result + '.execution-path '
+    if (document.querySelector('.task-progress') || get(result).innerText.includes('执行记录') ||
+        !get(path).innerText.includes('用时 4.3 秒') || get(path).querySelector('li') ||
+        get(path).getBoundingClientRect().bottom > get(result + '.summary').getBoundingClientRect().top) {
+      throw new Error('finished layout')
+    }
+    await click(result + '.facts button:last-child')
+    const selected = get(path + '[data-step="5"]')
+    if (document.activeElement !== selected || !selected.querySelector('pre')?.textContent.includes('example.go') ||
+        get(path + thought).ariaExpanded !== 'false') throw new Error('source')
+    await click(path + '[data-step="4"] button')
+    if (!get(path + '[data-step="4"] pre').textContent.includes('pr_number')) throw new Error('arguments')
+    await click(path + thought)
+    if (get(path).innerText.includes('private-') || get(path).querySelectorAll('li').length !== 8 ||
+        get(path).scrollWidth > get(path).clientWidth + 1) throw new Error('replay')
   }
   window.addEventListener('load', async () => {
     try {
@@ -281,9 +507,28 @@ function scenario(receipts, github) {
   })
 }
 
-const page = (await readFile(new URL('index.html', dist), 'utf8'))
+// 整轮测试使用同一份构建快照，避免并行打包清空 dist 时页面和资源来自不同构建。
+async function snapshot() {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const html = await readFile(new URL('index.html', dist), 'utf8')
+      const files = (await readdir(new URL('assets/', dist))).filter(name => /^[\w-]+\.(js|css)$/.test(name))
+      const assets = new Map(await Promise.all(files.map(async name => [
+        '/assets/' + name, await readFile(new URL('assets/' + name, dist)),
+      ])))
+      const required = [...html.matchAll(/(?:src|href)="(\/assets\/[^"]+\.(?:js|css))"/g)]
+      if (required.length && required.every(([, path]) => assets.has(path))) return { html, assets }
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error
+    }
+    if (attempt >= 50) throw new Error('缺少完整的前端构建，请先运行 npm.cmd --prefix web run build')
+    await new Promise(resolve => setTimeout(resolve, 100))
+  }
+}
+const { html, assets } = await snapshot()
+const page = html
   .replace('<head>', '<head><script>(' + scenario + ')(' + process.argv.includes('--receipts') + ',' +
-    process.argv.includes('--github') + ')</script>')
+    process.argv.includes('--github') + ',' + process.argv.includes('--picker') + ')</script>')
 // Chrome 虚拟时钟可能跳过绘制帧。等待子页面完成 ResizeObserver 和原生 dialog 事件。
 const github = process.argv.includes('--github')
 let release
@@ -300,17 +545,19 @@ const server = createServer(async (req, res) => {
   const size = /^\/(\d+)x(\d+)$/.exec(req.url)
   if (size) return res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end((github ? '<img hidden src="/hold">' : '') +
     '<iframe width="' + size[1] + '" height="' + size[2] + '" src="/app"></iframe>')
-  if (!/^\/assets\/[\w-]+\.(js|css)$/.test(req.url)) return res.writeHead(404).end()
+  if (!assets.has(req.url)) return res.writeHead(404).end()
   res.setHeader('Content-Type', req.url.endsWith('.js') ? 'text/javascript' : 'text/css')
-  res.end(await readFile(new URL(req.url.slice(1), dist)))
+  res.end(assets.get(req.url))
 })
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
 const profile = await mkdtemp(join(tmpdir(), 'workbench-viewport-'))
 try {
-  for (const size of ['500x320', '514x415', '804x505', '1200x800']) {
+  const sizes = ['500x320', '514x415', '804x505', '1200x800']
+  if (process.argv.includes('--picker')) sizes.unshift('390x640')
+  for (const size of sizes) {
     const { stdout } = await promisify(execFile)(chrome, [
       '--headless', '--no-first-run', '--disable-background-networking', '--window-size=1360,960',
-      '--user-data-dir=' + profile, ...(github ? [] : ['--virtual-time-budget=6000']), '--dump-dom',
+      '--user-data-dir=' + profile, ...(github ? [] : [process.argv.includes('--picker') ? '--virtual-time-budget=15000' : '--virtual-time-budget=6000']), '--dump-dom',
       'http://127.0.0.1:' + server.address().port + '/' + size,
     ], { windowsHide: true, timeout: 30000 })
     const result = /data-result="([^"]+)"/.exec(stdout)?.[1] || 'no result'

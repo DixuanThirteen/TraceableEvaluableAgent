@@ -2,9 +2,9 @@
 
 import re
 
-from .catalog import REPO_TOOLS
+from .catalog import CI_TOOLS, REPO_TOOLS
 
-_READ_TOOLS = {tool.name for tool in REPO_TOOLS}
+_READ_TOOLS = {tool.name for tool in REPO_TOOLS + CI_TOOLS if tool.read_only}
 
 # 部分服务会把分类块嵌入正文。缺少闭合标签时，从开始标签一直匹配到结尾。
 _BLOCK = re.compile(

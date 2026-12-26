@@ -6,7 +6,7 @@ import logging
 import os
 from contextlib import asynccontextmanager
 
-from .catalog import REPO_TOOLS, QueryError, Service
+from .catalog import CI_TOOLS, REPO_TOOLS, QueryError, Service
 from .model_config import ModelConfig, redact_text
 from .registry import Registry, open_registry
 from .runtime import runtime_path
@@ -18,13 +18,18 @@ SERVER = runtime_path(
 )
 
 
-BUILTINS = (Service("repo", "代码仓库", "traceable-mcp-server", SERVER, REPO_TOOLS),)
+BUILTINS = (
+    Service("repo", "代码仓库", "traceable-mcp-server", SERVER, REPO_TOOLS),
+    Service("ci", "持续集成与交付", "traceable-ci", SERVER, CI_TOOLS, ("--ci",)),
+)
 
 
 @asynccontextmanager
-async def tool_session(github_token: str | None = None, *, full=False):
+async def tool_session(github_token: str | None = None, *, full=False, ci=False):
     async with open_registry(
-        BUILTINS, full=full, github_token=github_token
+        tuple(s for s in BUILTINS if ci or s.id != "ci"),
+        full=full,
+        github_token=github_token,
     ) as registry:
         if not registry.tools:
             reasons = [
@@ -88,10 +93,12 @@ def model_client(config: ModelConfig):
 
 
 @asynccontextmanager
-async def connect(config: ModelConfig, github_token: str | None = None, *, full=False):
+async def connect(
+    config: ModelConfig, github_token: str | None = None, *, full=False, ci=False
+):
     async with (
         model_client(config) as client,
-        tool_session(github_token, full=full) as (session, tools),
+        tool_session(github_token, full=full, ci=ci) as (session, tools),
     ):
         yield client, session, tools
 

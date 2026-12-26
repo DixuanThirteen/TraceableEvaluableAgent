@@ -2,31 +2,35 @@
 import { computed, nextTick, ref, useTemplateRef, watch } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import {
-  ArrowRight, ChevronRight, CircleAlert, Clock3, ExternalLink, File, Files, FileText,
-  GitPullRequest, ListTree, MessageSquare, Search, TriangleAlert,
+  ArrowRight, ChevronRight, CircleAlert, ExternalLink, File, Files, FileText,
+  GitPullRequest, MessageSquare, Search, TriangleAlert,
 } from '@lucide/vue'
-import { discussionLabels, duration, eventLabel, evidenceFor, fileLabel, formatTime, isResult, taskState, type Task } from '../query'
+import { discussionLabels, evidenceFor, fileLabel, formatTime, isResult, validatedNumber, taskState, type Task } from '../query'
 import OverviewPanel from './OverviewPanel.vue'
 import AnswerText from './AnswerText.vue'
-import ExecutionDetails from './ExecutionDetails.vue'
+import ExecutionPath from './ExecutionPath.vue'
 import CopyText from './CopyText.vue'
 import FileDiff from './FileDiff.vue'
 import { targetLabel } from '../threads'
 import { checksFor, factsFor, taskItems, type Section } from '../taskEvidence'
 
 const props = defineProps<{ task: Task; compact?: boolean; replay?: boolean; newer?: boolean }>()
-// 标签页只使用已核验的证据。没有可展示的结果时，默认打开执行记录供排查。
 const evidence = computed(() => evidenceFor(props.task))
-const tab = ref<Section>(
+const tab = ref<Exclude<Section, 'trace'> | null>(
   evidence.value.overview ? 'overview' : evidence.value.files ? 'files' :
-    evidence.value.comments ? 'comments' : 'trace',
+    evidence.value.comments ? 'comments' : null,
 )
-const active = computed(() => tab.value === 'trace' ? null : evidence.value[tab.value])
+const active = computed(() => tab.value ? evidence.value[tab.value] : null)
 const source = computed(() => active.value ?? evidence.value.overview ?? evidence.value.files ?? evidence.value.comments)
 const filter = ref('')
 const collapsed = ref(false)
 const panel = useTemplateRef('panel')
-const trace = useTemplateRef('trace')
+const path = useTemplateRef('path')
+const target = computed(() => {
+  if (props.task.target) return props.task.target.kind === 'repository' ? props.task.repository : targetLabel(props.task.target)
+  const number = validatedNumber(props.task)
+  return number ? 'PR #' + number : undefined
+})
 const facts = computed(() => factsFor(props.task, evidence.value))
 const items = computed(() => [...(evidence.value.repositoryItems ?? []), ...taskItems(props.task)])
 const hasEvidence = computed(() => !!facts.value.length || items.value.some(item =>
@@ -48,18 +52,14 @@ const discussionLabel = computed(() => {
 })
 const comments = computed(() => evidence.value.comments?.data.filter(c =>
   (c.author + ' ' + c.body).toLowerCase().includes(needle.value)) ?? [])
-const events = computed(() => props.task.events.map((event, index) => ({ event, index })).filter(({ event }) =>
-  !needle.value || [eventLabel[event.kind], event.kind, event.payload?.name, event.payload?.message]
-    .join(' ').toLowerCase().includes(needle.value)))
 
-async function locate(section: Section, step?: number) {
+async function locate(section: Section) {
+  if (section === 'trace') return
   tab.value = section
   filter.value = ''
   await nextTick()
-  const target = step === undefined ? panel.value : trace.value?.querySelector<HTMLDetailsElement>(`[data-step="${step}"]`)
-  if (target instanceof HTMLDetailsElement) target.open = true
-  target?.scrollIntoView({ block: 'start' })
-  target?.focus({ preventScroll: true })
+  panel.value?.scrollIntoView({ block: 'start' })
+  panel.value?.focus({ preventScroll: true })
 }
 const openError = ref('')
 const files = computed(() => {
@@ -103,29 +103,29 @@ async function openSource(commentId?: number, scope?: string) {
       <span v-if="replay" class="replay" title="读取本机保存的结果，未重新请求模型或 GitHub">历史回放</span>
       <span>{{ task.repository }}</span><span>{{ formatTime(task.started_at, true) }}</span>
       <span v-if="task.parent_id" :title="task.parent_id">重新查询自 {{ task.parent_id.slice(0, 8) }}</span>
-      <span><Clock3 :size="13" />{{ duration(task.elapsed_ms) }}</span>
       <CopyText :text="copy" label="复制结果" />
       <button class="expand" :aria-expanded="!collapsed" @click="collapsed = !collapsed">{{ collapsed ? '展开结果' : '折叠结果' }}</button>
     </div>
 
     <div v-show="!collapsed" class="result-content">
+      <ExecutionPath ref="path" :key="task.id" :task="task" :target="target" />
       <div class="summary" :class="task.status" aria-live="polite">
         <b v-if="task.status === 'succeeded'">回答摘要</b>
         <CircleAlert v-else :size="17" />
         <AnswerText v-if="task.status === 'succeeded' && task.detail" :text="task.detail" />
-        <p v-else>{{ task.detail || (task.status === 'running' ? '任务尚未结束。' : '未记录说明，请查看执行步骤。') }}</p>
+        <p v-else>{{ task.detail || (task.status === 'running' ? '任务尚未结束。' : '未记录说明，请展开查询过程查看步骤。') }}</p>
       </div>
       <div v-if="facts.length" class="facts">
         <b>已核对事实</b>
         <div v-for="fact in facts" :key="fact.step">
           <button @click="locate(fact.section)">{{ fact.label }}</button><span>{{ fact.text }}</span>
-          <button @click="locate('trace', fact.step)">来源 · 第 {{ fact.step + 1 }} 步</button>
+          <button @click="path?.locate(fact.step)">来源 · 第 {{ fact.step + 1 }} 步</button>
         </div>
       </div>
       <details v-for="item in items" :key="item.step + item.label" class="extra" open>
         <summary><ChevronRight :size="14" />{{ item.label }}</summary>
         <pre tabindex="0">{{ item.text }}</pre>
-        <button @click="locate('trace', item.step)">定位第 {{ item.step + 1 }} 步</button>
+        <button @click="path?.locate(item.step)">定位第 {{ item.step + 1 }} 步</button>
       </details>
       <div v-if="notes.length" class="checks">
         <b>{{ task.status === 'running' ? '当前进度' : '待核对项' }}</b>
@@ -139,10 +139,10 @@ async function openSource(commentId?: number, scope?: string) {
         <span v-if="openError" class="error-text" role="alert">{{ openError }}</span>
       </div>
       <p v-if="evidence.invalid" role="alert" class="warning">
-        <TriangleAlert :size="16" />已隐藏无法核对数据或来源的工具结果，请查看执行记录。
+        <TriangleAlert :size="16" />已隐藏无法核对数据或来源的工具结果，请展开工具调用核对。
       </p>
 
-      <div ref="panel" class="tabs" role="group" tabindex="-1" aria-label="查询详情">
+      <div v-if="tab" ref="panel" class="tabs" role="group" tabindex="-1" aria-label="查询详情">
         <button v-if="evidence.overview" :aria-pressed="tab === 'overview'" @click="tab = 'overview'">
           <FileText :size="16" />概况
           <TriangleAlert v-if="evidence.overview.incomplete" :size="14" aria-label="结果不完整" />
@@ -155,13 +155,10 @@ async function openSource(commentId?: number, scope?: string) {
           <MessageSquare :size="16" />{{ discussionLabel }} <small>{{ evidence.comments.data.length }}</small>
           <TriangleAlert v-if="evidence.comments.incomplete" :size="14" aria-label="结果不完整" />
         </button>
-        <button :aria-pressed="tab === 'trace'" @click="tab = 'trace'">
-          <ListTree :size="16" />执行记录 <small>{{ task.events.length }}</small>
-        </button>
         <label v-if="tab !== 'overview'" class="filter trailing">
           <Search :size="14" />
           <input v-model="filter" type="search" aria-label="筛选当前证据"
-            :placeholder="tab === 'files' ? '筛选文件' : tab === 'comments' ? '作者或评论内容' : '步骤、工具或错误'" />
+            :placeholder="tab === 'files' ? '筛选文件' : '作者或评论内容'" />
         </label>
       </div>
       <p v-if="active?.incomplete" role="status" class="warning partial">
@@ -218,22 +215,6 @@ async function openSource(commentId?: number, scope?: string) {
         </article>
         <p v-if="!comments.length" class="notice">{{ filter ? '没有匹配的评论，请更换关键词。' : discussionLabel + '暂无记录' }}</p>
       </section>
-      <div v-else class="events">
-        <ExecutionDetails v-if="task.execution" :execution="task.execution" />
-        <p class="task-id">任务 ID <code>{{ task.id }}</code></p>
-        <div ref="trace" class="surface">
-          <details v-for="{ event, index } in events" :key="index" :data-step="index" tabindex="-1">
-            <summary>
-              <ChevronRight :size="14" /><code>{{ String(index + 1).padStart(2, '0') }}</code>
-              {{ eventLabel[event.kind] ?? event.kind }}
-              <span v-if="event.kind === 'tool_request'" class="event-tag">{{ event.payload.name }}</span>
-              <span class="trailing">{{ duration(event.elapsed_ms) }}</span>
-            </summary>
-            <pre tabindex="0">{{ JSON.stringify(event.payload, null, 2) }}</pre>
-          </details>
-          <p v-if="!events.length" class="notice">{{ filter ? '没有匹配的步骤，请更换关键词。' : '未记录执行步骤' }}</p>
-        </div>
-      </div>
     </div>
   </article>
 </template>
@@ -241,18 +222,16 @@ async function openSource(commentId?: number, scope?: string) {
 <style scoped>
 /* 同一组件也用于历史弹窗，按结果区的实际宽度调整布局。 */
 .result { container-type: inline-size; min-width: 0; overflow-wrap: anywhere; }
+.metadata { margin-bottom: 6px; }
 .facts, .checks, .extra { margin-top: 10px; font-size: var(--font-small); line-height: 1.75; }
 .facts > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; }
 .facts span { min-width: 0; }
 .facts button, .extra button, .expand { padding: 0; color: var(--accent); }
 .facts button:hover, .extra button:hover, .expand:hover { text-decoration: underline; }
 .checks { color: var(--warning); }
-.events details:focus { outline: 2px solid var(--focus); outline-offset: -2px; }
 .file-table .file-row { row-gap: 5px; }
 .file-table { overflow: auto; }
 .file-table .file-row { min-width: 22rem; grid-template-columns: minmax(0, 1fr) 6rem; padding-block: var(--row-space); }
-.events summary { flex-wrap: wrap; padding-block: var(--row-space); }
-.events summary:focus-visible, .events pre:focus-visible { outline-offset: -3px; }
 .replay { color: var(--accent); background: var(--tint); padding: 2px 7px; border-radius: 5px; }
 .tabs { flex-wrap: wrap; height: auto; gap: 0 18px; }
 .tabs button { height: 46px; gap: 6px; }
@@ -281,7 +260,6 @@ async function openSource(commentId?: number, scope?: string) {
   .tabs button { font-size: var(--font-small); }
   .tabs button > svg:first-child { display: none; }
   .filter { width: min(100%, 148px); }
-  .event-tag { display: none; }
 }
 @container (max-width: 410px) {
   .summary { flex-wrap: wrap; gap: 4px; padding: 12px; }

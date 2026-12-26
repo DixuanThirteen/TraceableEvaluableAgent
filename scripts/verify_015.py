@@ -11,6 +11,7 @@ from tempfile import TemporaryDirectory
 
 from traceable_agent import services
 from traceable_agent.agent import run_query
+from traceable_agent.catalog import CI_TOOLS, REPO_TOOLS
 from traceable_agent.history import History
 from traceable_agent.llm_chat import ask_model
 from traceable_agent.model_config import resolve_model_config
@@ -44,6 +45,9 @@ def check_limits(config):
         create = client.chat.completions.create
 
         async def record(**options):
+            # 仅在验收客户端限制最终回答。选工具和答题不共用一个临界预算。
+            if any(m["role"] == "tool" for m in options["messages"]):
+                options["max_tokens"] = 1
             result = await create(**options)
             reasons.append(result.choices[0].finish_reason)
             tokens.append(result.usage.total_tokens if result.usage else 0)
@@ -60,35 +64,32 @@ def check_limits(config):
         )
         print("chat", reasons, answer[-40:])
         chat_ok = reasons == ["length"] and re.search("截断|上限|不完整", answer)
-        reasons.clear()
-        task = asyncio.run(
-            run_query(
-                history,
-                "vuejs/core",
-                "PR #16684 改了哪些文件？逐行输出每个文件的完整路径，不可省略。",
-                config=config,
+        for with_evidence, budget in [(False, 1), (True, 768)]:
+            reasons.clear()
+            task = asyncio.run(
+                run_query(
+                    history,
+                    "vuejs/core",
+                    "PR #16684 改了哪些文件？逐行输出每个文件的完整路径，不可省略。",
+                    config=replace(config, max_tokens=budget),
+                )
             )
-        )
-        paths = [
-            file["filename"]
-            for event in task["events"]
-            if event["kind"] == "tool_result"
-            for file in event["payload"].get("files", [])
-        ]
-        print("calls", len(tokens), "tokens", sum(tokens))
-        matches = sum(name in task["detail"] for name in paths)
-        print("pr", reasons, task["status"], matches, len(paths))
-        return int(
-            not (
-                chat_ok
-                and paths
+            events = task["events"]
+            requests = [e for e in events if e["kind"] == "tool_request"]
+            results = [e for e in events if e["kind"] == "tool_result"]
+            print("pr", reasons, task["status"], "results", len(results))
+            if not (
+                len(requests) == len(results) == int(with_evidence)
+                and (not with_evidence or results[0]["payload"].get("files"))
                 and reasons[-1:] == ["length"]
                 and task["status"] == "failed"
-                and task.get("has_result")
+                and bool(task.get("has_result")) == with_evidence
                 and "截断" in task["detail"]
                 and task["execution"]["calls"][-1].get("finishReason") == "length"
-            )
-        )
+            ):
+                return 1
+        print("calls", len(tokens), "tokens", sum(tokens))
+        return int(not chat_ok)
 
 
 def main():
@@ -223,10 +224,15 @@ def main():
                 modules = asyncio.run(services.catalog_modules(mode))
                 report(
                     "catalog-full" if mode else "catalog-readonly",
-                    len(modules) == 1
+                    len(modules) == 2
+                    and modules[1]["id"] == "ci"
+                    and not modules[1]["issues"]
+                    and [(t["name"], t["readOnly"]) for t in modules[1]["tools"]]
+                    == [(t.name, t.read_only) for t in CI_TOOLS if t.read_only or mode]
                     and not modules[0]["issues"]
                     and [t["name"] for t in modules[0]["tools"] if t["readOnly"]]
-                    == [overview, files, comments],
+                    == [tool.name for tool in REPO_TOOLS]
+                    and len(modules[0]["tools"]) == len(REPO_TOOLS),
                 )
             prompt = "PR #16684 的目标分支是什么，改了多少个文件？必须分别查询概况和文件列表，只回答分支名和文件数。"
             first, evidence = query(
@@ -347,7 +353,11 @@ def main():
                         )
                         == 1
                         and sum(e["kind"] == "evidence" for e in t["events"])
-                        == int(allow),
+                        == int(allow)
+                        and (
+                            not allow
+                            or t["detail"] == "模拟备注已成功，目标为 owner/repo#42。"
+                        ),
                         repository="owner/repo",
                         full=True,
                         approve=approve(allow),

@@ -3,6 +3,7 @@
 import argparse
 import asyncio
 import json
+import os
 import sqlite3
 import sys
 from contextlib import suppress
@@ -25,7 +26,7 @@ def _parser() -> argparse.ArgumentParser:
         help="SQLite 文件，默认为项目下的 data/local/history.sqlite3",
     )
     commands = parser.add_subparsers(dest="command", required=True)
-    query = commands.add_parser("query", help="在线查询一个 PR")
+    query = commands.add_parser("query", help="在线查询 PR 或 GitHub Actions")
     query.add_argument(
         "--full", action="store_true", help="完整模式，每项写入仍须在终端单独批准"
     )
@@ -34,6 +35,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     catalog = commands.add_parser("tools", help="核对本机内置工具清单")
     catalog.add_argument("--full", action="store_true", help="显示完整模式的工具")
+    query.add_argument("--run", help="指定 GitHub Actions 运行 ID")
     query.add_argument("--repo", required=True, help="绑定的公开仓库 owner/repo")
     query.add_argument(
         "question", help="在问题中指定一个 PR，例如“PR #42 的主讨论区有哪些评论？”"
@@ -134,6 +136,8 @@ def _display(task: dict):
     for event in task["events"]:
         if event["kind"] == "tool_result":
             payload = event["payload"]
+            if "runs" in payload or "jobs" in payload or "log" in payload:
+                _line(payload["source_url"])
             for key in sections:
                 if key in payload:
                     meta = payload.get("meta", {})
@@ -199,7 +203,10 @@ async def _review(run, name, number, missing):
     ok = await _ask(
         run,
         audit,
-        [f"只读查询 · {name} · {run.history.repository_for(run.task_id)}#{number}"],
+        [
+            f"只读查询 · {name} · {run.history.repository_for(run.task_id)}"
+            + (f"#{number}" if number else "")
+        ],
     )
     run.record("confirmed" if ok else "declined", audit)
     return ok
@@ -243,7 +250,22 @@ def main() -> int:
                 return 0 if succeeded else 1
             else:
                 from .agent import run_query
+                from .ci import requested
 
+                target = None
+                if args.run is not None:
+                    target = {"repository": args.repo, "kind": "run", "value": args.run}
+                elif requested(args.question, None):
+                    from .validation import extract_pr
+
+                    try:
+                        extract_pr(args.question, args.repo)
+                    except ValueError:
+                        target = {
+                            "repository": args.repo,
+                            "kind": "repository",
+                            "value": "",
+                        }
                 task = asyncio.run(
                     run_query(
                         history,
@@ -251,6 +273,12 @@ def main() -> int:
                         args.question,
                         started=started,
                         full=args.full,
+                        target=target,
+                        github_token=(
+                            os.getenv("TRACEABLE_GITHUB_TOKEN")
+                            if requested(args.question, target)
+                            else None
+                        ),
                         approve_write=_approve_write,
                         review=_review if args.confirm_tools else None,
                     )

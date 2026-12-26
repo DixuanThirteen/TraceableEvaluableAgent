@@ -146,6 +146,8 @@ def summaries(db, keyword=""):
             SELECT c.thread_id AS id,min(c.id) AS first_id,max(c.id) AS last_id,
                 count(*) AS turns,group_concat(DISTINCT s.repository) AS repos,
                 group_concat(DISTINCT CASE
+                    WHEN t.id IS NOT NULL AND EXISTS(SELECT 1 FROM events e WHERE e.task_id=t.id AND e.kind='validated'
+                        AND json_valid(e.payload) AND json_extract(e.payload,'$.ci')=1) THEN 'ci:'||t.status
                     WHEN t.id IS NOT NULL THEN 'repo:'||t.status
                     WHEN json_extract(o.snapshot,'$.kind')='run' THEN 'ci:succeeded'
                     WHEN o.snapshot IS NOT NULL THEN 'repo:succeeded'

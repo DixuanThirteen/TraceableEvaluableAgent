@@ -20,13 +20,15 @@ def _send(**message):
 
 
 async def _query(history, request, started, stream, config):
+    from . import ci
     from .agent import TOOL_LIMIT, run_query, time_limit
 
     loop = asyncio.get_running_loop()
     current = asyncio.current_task()
     task_id = None
     interactive = request.get("interactive") is True
-    remaining = TOOL_LIMIT
+    ci_query = ci.requested(request.get("question") or "", request.get("target"))
+    remaining = limit = ci.LIMIT if ci_query else TOOL_LIMIT
     step = 0
     tool = None
     ticket = None
@@ -124,11 +126,15 @@ async def _query(history, request, started, stream, config):
                 step += 1
             if kind in ("tool_request", "write_dispatched"):
                 remaining -= 1
-            seconds = time_limit(config) - (monotonic() - started)
+            seconds = (
+                time_limit(config)
+                + (ci.EXTRA_SECONDS if ci_query else 0)
+                - (monotonic() - started)
+            )
             extra["budget"] = {
                 "step": step,
                 "remaining": remaining,
-                "limit": TOOL_LIMIT,
+                "limit": limit,
                 "milliseconds": max(0, int(seconds * 1000)),
                 "tool": tool,
                 "ticket": ticket,

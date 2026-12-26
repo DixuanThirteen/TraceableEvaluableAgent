@@ -160,7 +160,7 @@ async function save(clear: boolean) {
           </button>
           <span class="trailing">{{ labels[mode] }}</span>
         </div>
-        <p v-if="showHint" role="status">请在 GitHub 核对账号，保留公开仓库只读权限。生成后复制令牌，粘贴到下方并保存。</p>
+        <p v-if="showHint" role="status">请在 GitHub 核对账号，仅授权需要的公开仓库。读取日志需要 Actions 读取权限，重跑失败作业需要 Actions 写入权限。生成后复制令牌，粘贴到下方并保存。</p>
         <input ref="password" type="password" aria-label="GitHub 个人访问令牌" autocomplete="off" spellcheck="false"
           maxlength="2560" :placeholder="mode === 'anonymous' ? '输入令牌，可选' : '••••••••   输入新令牌可替换'" @input="change" />
         <div class="row">
