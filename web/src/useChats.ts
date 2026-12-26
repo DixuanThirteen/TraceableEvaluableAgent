@@ -12,7 +12,8 @@ function wantsRepositoryQuery(text: string) {
   const history = /提交历史|修改历史|路径历史|贡献者|评审候选人|谁.{0,5}(?:改过|修改了).*(?:\.|\/|README)|commit history|contributors/i
   const search = /搜|找|查|列|有哪|最近|最新|多少|未关闭|开放|待处理|open|closed|list|search|find/i
   const items = /issue|pr\b|pull request|工单|工作项|缺陷|待办|合并请求|bug|问题单/i
-  return reference.test(text) || history.test(text) || (search.test(text) && items.test(text))
+  const actions = /\b(?:ci|actions|workflows?|rerun|jobs?)\b|工作流|流水线|重跑|持续集成|(?:检查|构建|测试|作业).{0,6}(?:失败|不通过|没通过|未通过|没过)|失败的?(?:检查|构建|测试|作业)|failed checks?|checks? (?:have )?fail(?:ed|ing)?/i
+  return actions.test(text) || reference.test(text) || history.test(text) || (search.test(text) && items.test(text))
 }
 
 export function useChats(settings?: ModelSettings) {
@@ -59,7 +60,7 @@ export function useChats(settings?: ModelSettings) {
   const queryTarget = computed<Selection | null>(() => {
     const item = target.value
     if (item) {
-      if (item.kind === 'range' || item.kind === 'run') return null
+      if (item.kind === 'range') return null
       const { repository, kind, value, base, baseKind } = item
       return { repository, kind, value, ...(base ? { base, baseKind } : {}) }
     }
@@ -197,7 +198,8 @@ export function useChats(settings?: ModelSettings) {
     const number = task && validatedNumber(task)
     if (!task || task.needs_receipt || (!number && !task.target) || busy.value || willFork(task.repository)) return
     const saved = { draft: draft.value, attachment: attachment.value, target: target.value }
-    draft.value = turn.prompt
+    draft.value = task.target?.kind === 'run' && task.events.some(e => e.kind === 'write_dispatched')
+      ? '只查询本次运行的最新尝试和最终状态。' : turn.prompt
     attachment.value = number ? { repository: task.repository, number, parentId: task.id } : null
     target.value = task.target ?? null
     const blocked = preflight.value

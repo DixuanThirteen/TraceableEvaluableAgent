@@ -5,7 +5,7 @@ import { validRepository } from '../query'
 import { kinds, type Kind, type Revision } from '../threads'
 import type { Chats } from '../useChats'
 import RepositoryField from './RepositoryField.vue'
-import PullRequestPicker from './PullRequestPicker.vue'
+import WorkItemPicker from './WorkItemPicker.vue'
 import ObjectField from './ObjectField.vue'
 
 const props = defineProps<{ chat: Chats }>()
@@ -21,25 +21,42 @@ const baseKind = ref<Revision>('branch')
 const valueKind = ref<Revision>('branch')
 const error = ref('')
 const hints = {
-  repository: '', pr: '', issue: 'Issue 编号', run: '运行 ID', commit: '提交 SHA',
+  repository: '', pr: '', issue: '', run: '运行 ID', commit: '提交 SHA',
   tag: '标签名称', branch: '分支名称', file: '文件路径', range: '终点版本',
 }
-const examples = {
-  repository: '', pr: '', issue: '42', run: '123456789', commit: '至少 7 位十六进制字符',
-  tag: 'v1.0.0', branch: 'main', file: 'src/main.ts', range: '分支、标签或提交 SHA',
-}
 const pair = computed(() => kind.value === 'file' || kind.value === 'range')
+const numbered = computed(() => kind.value === 'pr' || kind.value === 'issue' ? kind.value : null)
 const fork = computed(() => validRepository(repo.value.trim()) && props.chat.willFork(repo.value))
 const valid = computed(() => validRepository(repo.value.trim()) && (!pair.value || base.value.trim()) &&
-  (kind.value === 'repository' || (kind.value === 'pr' ? number.value : value.value.trim())))
+  (kind.value === 'repository' || (numbered.value ? number.value : value.value.trim())))
 watch([repo, kind, value, base, number, baseKind, valueKind], () => { error.value = '' })
+
+function selectKind(next: Kind) {
+  if (kind.value === next) return
+  kind.value = next
+  number.value = null
+  value.value = base.value = ''
+  baseKind.value = valueKind.value = 'branch'
+}
+
+function changeRepository(next: string) {
+  repo.value = next
+  number.value = null
+  base.value = value.value = ''
+}
+
+function selectBase(next: string, type: Revision) {
+  if (kind.value === 'file' && (next !== base.value || type !== baseKind.value)) value.value = ''
+  base.value = next
+  baseKind.value = type
+}
 
 function show() {
   session.value++
   const { attachment, target, repository } = props.chat
   repo.value = attachment?.repository || target?.repository || repository || 'octocat/Hello-World'
   kind.value = target?.kind ?? 'pr'
-  number.value = attachment?.number ?? null
+  number.value = target?.kind === 'issue' ? Number(target.value) : attachment?.number ?? null
   base.value = target?.base ?? ''
   baseKind.value = target?.baseKind ?? 'branch'
   valueKind.value = target?.valueKind ?? 'branch'
@@ -54,7 +71,7 @@ async function submit() {
   try {
     const saved = await props.chat.bind({
       repository: repo.value.trim(), kind: kind.value,
-      value: kind.value === 'pr' ? String(number.value) : kind.value === 'repository' ? '' : value.value.trim(),
+      value: numbered.value ? String(number.value) : kind.value === 'repository' ? '' : value.value.trim(),
       ...(pair.value ? { base: base.value.trim(), baseKind: baseKind.value } : {}),
       ...(kind.value === 'range' ? { valueKind: valueKind.value } : {}),
     })
@@ -75,19 +92,22 @@ defineExpose({ show })
     <p class="muted">每个会话绑定一个公开仓库。可在仓库栏粘贴 GitHub PR 链接。</p>
     <div class="kinds" role="group" aria-label="任务对象">
       <button v-for="(label, key) in kinds" :key="key" :aria-pressed="kind === key" :disabled="chat.changing"
-        @click="kind = key; value = base = ''; baseKind = valueKind = 'branch'">{{ label }}</button>
+        @click="selectKind(key)">{{ label }}</button>
     </div>
-    <div :key="session" class="attachment-fields" :class="{ single: kind !== 'pr' }">
-      <RepositoryField :repository="repo" :disabled="chat.changing" @change="repo = $event; number = null"
+    <div :key="session" class="attachment-fields" :class="{ single: kind === 'repository', paired: pair }">
+      <RepositoryField :repository="repo" :disabled="chat.changing" @change="changeRepository"
         @pick="kind = 'pr'; number = $event" />
-      <PullRequestPicker v-if="kind === 'pr'" :repository="repo" :number="number" :disabled="chat.changing" @pick="number = $event" />
-      <ObjectField v-if="pair" v-model="base" v-model:category="baseKind" kind="range" :repo="repo" :label="kind === 'file' ? '文件版本' : '起点版本'"
-        placeholder="分支、标签或提交 SHA" :disabled="chat.changing" />
-      <ObjectField v-if="hints[kind]" v-model="value" v-model:category="valueKind" :kind="kind" :repo="repo" :label="hints[kind]"
+      <WorkItemPicker v-if="numbered" :key="numbered" :kind="numbered"
+        :repository="repo" :number="number" :disabled="chat.changing" @pick="number = $event" />
+      <ObjectField v-if="pair" :key="'base-' + kind + repo" :model-value="base" :category="baseKind"
+        @update:model-value="selectBase($event, baseKind)" @update:category="selectBase(base, $event)"
+        kind="range" :repo="repo" :label="kind === 'file' ? '文件版本' : '起点版本'" :disabled="chat.changing" />
+      <ObjectField v-if="hints[kind]" :key="kind + repo" v-model="value" v-model:category="valueKind" :kind="kind" :repo="repo" :label="hints[kind]"
         :base-kind="kind === 'file' ? baseKind : undefined"
-        :base="kind === 'file' ? base : undefined" :placeholder="examples[kind]" :disabled="chat.changing" @submit="submit" />
+        :base="kind === 'file' ? base : undefined" :disabled="chat.changing" />
     </div>
-    <p v-if="kind === 'range' || kind === 'run'" class="muted">仅使用对象标识和版本作为普通问答上下文，不读取差异或日志。</p>
+    <p v-if="kind === 'run'" class="muted">模型可查询作业、步骤和脱敏日志。重跑失败作业须启用完整模式并单独批准。</p>
+    <p v-else-if="kind === 'range'" class="muted">仅使用对象标识和版本作为普通问答上下文，不读取差异或日志。</p>
     <p v-else-if="kind === 'repository'" class="muted">直接提问即可搜索 Issue 和 PR，也可以指定编号、提交 SHA 或版本和路径。查询结果会发送给模型。</p>
     <p v-else-if="kind === 'file'" class="muted">查询该版本的文件提交历史和贡献者，不读取文件全文。查询结果会发送给模型。</p>
     <p v-else class="muted">模型将按问题调用只读工具。查询结果可能包含正文、评论和变更信息。</p>
@@ -109,5 +129,9 @@ defineExpose({ show })
 .kinds button:hover { background: var(--button-hover); }
 .kinds button[aria-pressed=true] { background: var(--selected); color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
 .single { grid-template-columns: minmax(0, 1fr); }
+.paired > :deep(label) { grid-column: 1 / -1; }
+@media (min-width: 481px) {
+  .paired { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 .fork { color: var(--warning); }
 </style>

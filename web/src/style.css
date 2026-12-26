@@ -97,7 +97,7 @@ h2 { font-size: var(--font-xl); font-weight: 600; }
 .result-heading { flex-wrap: wrap; gap: 12px; }
 .result-heading h2 { overflow-wrap: anywhere; }
 .result-heading svg { color: var(--accent); vertical-align: -2px; margin-right: 10px; }
-.status, .file-status, .event-tag, .tabs small {
+.status, .file-status, .tabs small {
   width: max-content; padding: 2px 9px; font-size: var(--font-caption); border-radius: 6px;
   background: var(--hover); color: var(--secondary-text); font-weight: 500;
 }
@@ -142,7 +142,6 @@ pre { background: var(--code-bg); padding: 16px; color: var(--code-text); white-
   .workspace-header { padding-inline: 12px; }
   .tabs { gap: 12px; }
   .filter { min-width: 80px; }
-  .event-tag { display: none; }
   .file-row { grid-template-columns: minmax(0, 1fr) 62px; padding: 12px; }
 }
 @media (prefers-reduced-motion: reduce) {

@@ -1,4 +1,4 @@
-// 本地 MCP 服务通过标准输入输出交换协议消息，工具清单只包含下方注册的只读方法。
+mod actions;
 use std::sync::{Arc, Mutex};
 
 use rmcp::{
@@ -116,7 +116,8 @@ impl Tools {
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     use tokio::io::{AsyncBufReadExt, BufReader, stdin, stdout};
     let mut input = BufReader::new(stdin());
-    let github = if std::env::args().nth(1).as_deref() == Some("--github-stdin") {
+    let ci = std::env::args().nth(1).as_deref() == Some("--ci");
+    let github = if std::env::args().any(|a| a == "--github-stdin") {
         // 先消费仅本机使用的凭据帧，再把同一个缓冲区交给 MCP，避免遗失初始化消息。
         let mut line = String::new();
         input.read_line(&mut line).await?;
@@ -132,6 +133,30 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         GitHub::new()?
     };
+    if ci {
+        let approval = if std::env::args().any(|a| a == "--approval-stdin") {
+            let mut line = String::new();
+            input.read_line(&mut line).await?;
+            let frame: serde_json::Value = serde_json::from_str(&line).map_err(|_| "无效审批帧")?;
+            if frame["method"] != "local/approval" {
+                return Err("缺少审批帧".into());
+            }
+            Some(
+                frame["params"]["key"]
+                    .as_str()
+                    .and_then(traceable_mcp_server::ci::Approval::new)
+                    .ok_or("无效审批帧")?,
+            )
+        } else {
+            None
+        };
+        actions::Actions::new(github, approval)
+            .serve((input, stdout()))
+            .await?
+            .waiting()
+            .await?;
+        return Ok(());
+    }
     Tools {
         github,
         verified: Arc::default(),

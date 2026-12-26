@@ -72,7 +72,7 @@ SELECT tasks.id, session_id, repository, question, started_at, status, detail, e
            EXISTS(SELECT 1 FROM events WHERE task_id = tasks.id AND
              (kind='tool_result' OR (kind='evidence' AND CASE WHEN json_valid(payload) THEN
                 json_extract(payload,'$.type') IS NOT 'receipt'
-                OR (json_extract(payload,'$.status') IN ('succeeded','delivered')
+                OR (json_extract(payload,'$.status') IN ('succeeded','delivered','accepted')
                     AND NOT EXISTS(SELECT 1 FROM receipt_holds WHERE task_id=tasks.id))
               END)))
        END AS has_result
@@ -443,9 +443,11 @@ class History:
             steps
             and steps[0]["kind"] == "validated"
             and isinstance(steps[0]["payload"], dict)
-            and "target" in steps[0]["payload"]
+            and (
+                "target" in steps[0]["payload"] or steps[0]["payload"].get("ci") is True
+            )
         ):
-            target = steps[0]["payload"]["target"]
+            target = steps[0]["payload"].get("target")
             try:
                 history_results(
                     task["repository"],
@@ -456,5 +458,6 @@ class History:
             except (ValueError, KeyError, TypeError):
                 task["invalidEvidence"] = True
             else:
-                task["target"] = target
+                if target:
+                    task["target"] = target
         return task

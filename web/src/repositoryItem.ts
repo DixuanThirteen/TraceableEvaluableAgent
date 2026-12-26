@@ -19,6 +19,32 @@ export function repositoryItem(p: Row, step: number) {
     const text = [...body, '', p.source_url, '第 ' + meta.page + ' 页 · ' + meta.fetched_at].filter(v => v != null).join('\n')
     return { step, label, text, incomplete: !!p.incomplete }
   }
+  const states: Record<string, string> = {
+    failure: '失败', success: '成功', skipped: '跳过', cancelled: '取消', queued: '排队中',
+    in_progress: '运行中', timed_out: '超时', completed: '已结束', waiting: '等待中',
+    forbidden: '无权读取日志，请检查 Actions 权限', expired: '日志已过期', empty: '没有日志',
+    rate_limited: '日志请求受限，请等额度恢复后重查', unavailable: '暂时无法获取日志', missing_or_expired: '日志不存在或已过期', available: '已取得片段',
+    unlocated: '无法按时间定位步骤', truncated: '下载达到上限，未定位步骤',
+  }
+  const status = (r: Row) => {
+    const key = String(r.conclusion ?? r.status)
+    return Object.hasOwn(states, key) ? states[key] : key
+  }
+  const duration = (r: Row) => typeof r.seconds === 'number' ? ' · ' + r.seconds + ' 秒' : ''
+  const run = (r: Row) => [r.workflow, '#' + r.run_id, '第 ' + r.attempt + ' 次尝试', status(r), r.branch, r.sha].join(' · ')
+  if (Array.isArray(p.runs)) return item('Actions 运行 · 本页 ' + p.runs.length + ' 条',
+    lines(p.runs, r => run(r) + '\n' + r.url + '\n' + r.workflow_url) || '没有匹配的运行')
+  if (row(p.run) && Array.isArray(p.jobs)) return item('作业与步骤 · ' + status(p.run), run(p.run),
+    lines(p.jobs, j => [j.name + ' #' + j.job_id + ' · ' + status(j) + duration(j), j.url,
+      lines(j.steps, s => '  ' + s.number + '. ' + s.name + ' · ' + status(s) + duration(s)),
+      lines(j.annotations, a => [a.level, a.path + ':' + a.line, a.message].join(' · ')),
+      j.annotation_status === 'not_available' ? '检查注释不可用' : '',
+    ].filter(Boolean).join('\n')) || '本页没有匹配的作业')
+  if (row(p.log) && Array.isArray(p.log.lines)) {
+    const l = p.log
+    return item('日志 · 作业 ' + l.job_id + ' · 步骤 ' + l.step, l.name, status(l),
+      lines(l.lines, line => 'L' + line.line + '  ' + line.text), l.location)
+  }
   if (row(p.issue)) {
     const i = p.issue
     if (typeof i.title !== 'string' || typeof i.body !== 'string' || !Array.isArray(i.comments) || !Array.isArray(i.linked_prs)) return

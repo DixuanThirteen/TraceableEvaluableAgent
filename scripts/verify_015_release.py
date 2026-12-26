@@ -8,9 +8,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Timer
 
-from verify_015 import counts_match
-
+from traceable_agent.catalog import CI_TOOLS, REPO_TOOLS
 from traceable_agent.model_config import resolve_model_config
+from verify_015 import counts_match
 
 RUNTIME = Path(__file__).resolve().parents[1] / "target/release/runtime"
 PROMPT = "PR #16684 的目标分支是什么，改了多少个文件？必须分别查询概况和文件列表，只回答分支名和文件数。"
@@ -107,11 +107,15 @@ def main():
             modules = exchange(folder, {"action": "tool_catalog", "full": full})
             check(
                 f"catalog full={full}",
-                len(modules) == 1
+                len(modules) == 2
+                and modules[1]["id"] == "ci"
+                and not modules[1]["issues"]
+                and [(t["name"], t["readOnly"]) for t in modules[1]["tools"]]
+                == [(t.name, t.read_only) for t in CI_TOOLS if t.read_only or full]
                 and not modules[0]["issues"]
                 and [t["name"] for t in modules[0]["tools"] if t["readOnly"]]
-                == ["get_pr_overview", "list_pr_files", "list_pr_comments"]
-                and len(modules[0]["tools"]) == 3,
+                == [tool.name for tool in REPO_TOOLS]
+                and len(modules[0]["tools"]) == len(REPO_TOOLS),
             )
         for i, thinking in enumerate(("off", "off", "low", "default", "off")):
             model["thinking"] = thinking

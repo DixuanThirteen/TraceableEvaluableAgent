@@ -64,16 +64,18 @@ def github(monkeypatch):
         def do_GET(self):
             requests.append(urlsplit(self.path))
             assert not self.headers.get("Authorization")
-            status, data, more = responses.popleft()
+            status, data, more, headers = responses.popleft()
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
+            for key, value in headers.items():
+                self.send_header(key, value)
             if more:
                 self.send_header("Link", '<https://untrusted.example/>; rel="next"')
             self.end_headers()
             self.wfile.write(json.dumps(data).encode())
 
-    def queue(data, status=200, more=False):
-        responses.append((status, data, more))
+    def queue(data, status=200, more=False, headers=None):
+        responses.append((status, data, more, headers or {}))
 
     with HTTPServer(("127.0.0.1", 0), Handler) as server:
         thread = Thread(target=server.serve_forever)
@@ -295,6 +297,28 @@ def test_repository_evidence_chain(github):
     asyncio.run(run())
 
 
+def test_anonymous_quota_reports_recovery_without_automatic_replay(github):
+    queue, requests = github
+    queue(
+        {"message": "private"},
+        status=403,
+        headers={"X-RateLimit-Remaining": "0", "Retry-After": "13"},
+    )
+
+    async def run():
+        async with tool_session() as (session, _):
+            with pytest.raises(QueryError) as exc:
+                await call_tool(
+                    session, "get_pr_overview", {"repository": REPO, "pr_number": 42}
+                )
+            message = str(exc.value)
+            assert "等待 13 秒" in message and "匿名额度" in message
+            assert "private" not in message
+            assert len(requests) == 1
+
+    asyncio.run(run())
+
+
 def test_limits_permissions_and_no_guessed_links(github):
     queue, requests = github
 
@@ -398,7 +422,7 @@ def test_manifest_modes_and_unavailable_targets(github, full):
             for entry in session.modules[0]["tools"]:
                 assert entry["inputSchema"] == session.tools[entry["name"]].schema()
                 assert entry["result"] == session.tools[entry["name"]].result
-                assert entry["idempotent"] and entry["version"] == "0.2.0"
+                assert entry["idempotent"] and entry["version"] == "0.2.1"
                 assert entry["errorCodes"] and entry["retry"]
 
     asyncio.run(run())

@@ -13,7 +13,7 @@ from fixture_mcp import WRITE, fixture_service
 
 from traceable_agent import agent, cli, services
 from traceable_agent.approval import Operation, WriteVerifier, canonical
-from traceable_agent.catalog import PR_TOOLS, REPO_TOOLS, QueryError
+from traceable_agent.catalog import CI_TOOLS, PR_TOOLS, REPO_TOOLS, QueryError
 from traceable_agent.history import History
 from traceable_agent.registry import open_registry
 
@@ -81,7 +81,7 @@ def test_isolate_bad_service_and_reconnect(fault, reason):
         async with open_registry(
             (*services.BUILTINS, fixture_service(fault)), full=True
         ) as reg:
-            assert reason in str(reg.modules[1]["issues"])
+            assert reason in str(reg.modules[-1]["issues"])
             assert list(reg.tools)[:3] == [t.name for t in PR_TOOLS]
             assert (WRITE.name in reg.tools) == (fault == "unknown")
             for name in ["other_tool", WRITE.name]:
@@ -91,9 +91,9 @@ def test_isolate_bad_service_and_reconnect(fault, reason):
         async with open_registry(
             (*services.BUILTINS, fixture_service()), full=True
         ) as reg:
-            assert len(reg.tools) == len(REPO_TOOLS) + 1
+            assert len(reg.tools) == len(REPO_TOOLS) + len(CI_TOOLS) + 1
             assert all(not m["issues"] for m in reg.modules)
-            assert reg.modules[1]["tools"][0]["readOnly"] is False
+            assert reg.modules[-1]["tools"][0]["readOnly"] is False
             assert (
                 "repository"
                 not in WRITE.definition()["function"]["parameters"]["properties"]
@@ -108,7 +108,7 @@ def test_duplicate_manifest_entries_cannot_shadow_pr():
     async def verify():
         async with open_registry((*services.BUILTINS, duplicate), full=True) as reg:
             assert PR_TOOLS[0].name not in reg.tools
-            assert len(reg.tools) == len(REPO_TOOLS)
+            assert len(reg.tools) == len(REPO_TOOLS) + len(CI_TOOLS)
 
     asyncio.run(verify())
 
@@ -220,6 +220,33 @@ def test_echo_in_write_proposal_not_saved_or_sent_again(run, allowed):
         assert marker not in str(agent.complete.await_args.args[1]["messages"])
         receipt = next(e["payload"] for e in task["events"] if e["kind"] == "evidence")
         assert receipt["repository"] == task["repository"] == "Owner/Repo"
+
+
+@pytest.mark.parametrize(
+    "answer",
+    ["实际发送了 [REDACTED]，写入失败", "已向 other/repo#9 提交另一条内容", ""],
+)
+def test_write_answer_uses_verified_receipt_even_if_model_misreports(run, answer):
+    agent.complete.side_effect = [proposal(), {"content": answer}]
+    approve = AsyncMock(return_value=True)
+    task = query(run, approve)
+    assert task["status"] == "succeeded"
+    assert task["detail"] == "模拟备注已成功，目标为 owner/repo#42。"
+    assert run.get(task["id"])["detail"] == task["detail"]
+    assert approve.await_args.args[2]["content"] == ARGS["content"]
+    assert kinds(task).count("write_dispatched") == 1
+    assert ARGS["content"] not in str(task)
+
+
+def test_multiple_approved_writes_report_each_receipt_once(run):
+    agent.complete.side_effect = [
+        proposal(),
+        proposal("second", content="next"),
+        {"content": "只完成一项"},
+    ]
+    task = query(run, AsyncMock(return_value=True))
+    assert task["detail"].splitlines() == ["模拟备注已成功，目标为 owner/repo#42。"] * 2
+    assert kinds(task).count("evidence") == 2
 
 
 def test_each_write_requires_approval_and_keeps_prior_receipt(run):

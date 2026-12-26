@@ -1,6 +1,6 @@
 import { beforeEach, expect, it, vi } from 'vitest'
 import { nextTick, ref } from 'vue'
-import { usePullRequests } from '../src/usePullRequests'
+import { useWorkItems } from '../src/useWorkItems'
 
 const invoke = vi.hoisted(() => vi.fn())
 vi.mock('@tauri-apps/api/core', () => ({ invoke }))
@@ -11,8 +11,23 @@ const open = { number: 42, title: '更新文档', state: 'open' }
 const merged = { number: 39, title: '修复分页', state: 'merged' }
 const closed = { number: 17, title: '调整样式', state: 'closed' }
 
+it('only loads Issues on demand and can continue past a page containing only PRs', async () => {
+  const state = useWorkItems(ref(repo), 'issue')
+  expect(invoke).not.toHaveBeenCalled()
+  invoke.mockResolvedValueOnce({ items: [], more: true })
+    .mockResolvedValueOnce({ items: [{ value: '81', label: '修复字号' }], more: false })
+  await state.load()
+  expect(state.hasMore.value).toBe(true)
+  await state.load('more')
+  expect(state.items.value).toEqual([{ number: 81, title: '修复字号' }])
+  expect(await state.lookup(121)).toMatchObject({ number: 121 })
+  expect(invoke.mock.calls).toEqual([1, 2].map(page => [
+    'selection_options', { target: { repository: repo, kind: 'issue', value: '' }, page },
+  ]))
+})
+
 it('loads the first page once and appends only unseen PR numbers', async () => {
-  const state = usePullRequests(ref(repo))
+  const state = useWorkItems(ref(repo), 'pr')
   const first = Promise.withResolvers()
   invoke.mockReturnValueOnce(first.promise)
     .mockResolvedValueOnce({ items: [{ ...merged }, closed], has_more: false })
@@ -36,7 +51,7 @@ it('loads the first page once and appends only unseen PR numbers', async () => {
 })
 
 it('refreshes from page one and remembers a successful empty list', async () => {
-  const state = usePullRequests(ref(repo))
+  const state = useWorkItems(ref(repo), 'pr')
   invoke.mockResolvedValueOnce({ items: [open], has_more: true })
     .mockResolvedValueOnce({ items: [merged], has_more: false })
     .mockResolvedValueOnce({ items: [], has_more: false })
@@ -51,7 +66,7 @@ it('refreshes from page one and remembers a successful empty list', async () => 
 })
 
 it('never sends list or lookup requests without a valid repository', async () => {
-  const state = usePullRequests(ref('missing-owner'))
+  const state = useWorkItems(ref('missing-owner'), 'pr')
   await state.load()
   expect(await state.lookup(42)).toBeNull()
   expect(invoke).not.toHaveBeenCalled()
@@ -59,7 +74,7 @@ it('never sends list or lookup requests without a valid repository', async () =>
 })
 
 it('retries a failed page without skipping it or dropping earlier results', async () => {
-  const state = usePullRequests(ref(repo))
+  const state = useWorkItems(ref(repo), 'pr')
   invoke.mockResolvedValueOnce({ items: [open], has_more: true })
     .mockRejectedValueOnce('GitHub 暂不可用')
     .mockResolvedValueOnce({ items: [merged], has_more: false })
@@ -76,7 +91,7 @@ it('retries a failed page without skipping it or dropping earlier results', asyn
 
 it.each(['success', 'failure'])('ignores a late page %s after switching repositories', async outcome => {
   const repository = ref(repo)
-  const state = usePullRequests(repository)
+  const state = useWorkItems(repository, 'pr')
   const old = Promise.withResolvers()
   invoke.mockResolvedValueOnce({ items: [open], has_more: true })
     .mockReturnValueOnce(old.promise)
@@ -97,7 +112,7 @@ it.each(['success', 'failure'])('ignores a late page %s after switching reposito
 })
 
 it('uses a loaded PR locally and looks up an unseen number on the backend', async () => {
-  const state = usePullRequests(ref(repo))
+  const state = useWorkItems(ref(repo), 'pr')
   invoke.mockResolvedValueOnce({ items: [open], has_more: true }).mockResolvedValueOnce(closed)
   await state.load()
   expect(await state.lookup(42)).toEqual(open)
@@ -109,7 +124,7 @@ it('uses a loaded PR locally and looks up an unseen number on the backend', asyn
 })
 
 it('clears a lookup error when the user retries successfully', async () => {
-  const state = usePullRequests(ref(repo))
+  const state = useWorkItems(ref(repo), 'pr')
   invoke.mockRejectedValueOnce('查询失败').mockResolvedValueOnce(merged)
   expect(await state.lookup(39)).toBeNull()
   expect(state.error.value).toBeTruthy()
@@ -119,7 +134,7 @@ it('clears a lookup error when the user retries successfully', async () => {
 
 it('discards a lookup even after switching away and back to the same repository', async () => {
   const repository = ref(repo)
-  const state = usePullRequests(repository)
+  const state = useWorkItems(repository, 'pr')
   const old = Promise.withResolvers()
   invoke.mockReturnValueOnce(old.promise)
   const pending = state.lookup(42)

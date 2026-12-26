@@ -4,7 +4,8 @@ import json
 import os
 from datetime import datetime
 
-from .validation import extract_pr
+from .ci import job_source
+from .validation import check_prompt, extract_pr
 
 
 def process_birth(pid: int) -> int | None:
@@ -83,6 +84,8 @@ def needs_receipt(db, task_id):
     ).fetchone()
     repository = repository.lower()
     expected_target = None
+    selected = None
+    actions = {}
     outstanding = {}
     seen = set()
     for kind, value in db.execute(
@@ -104,6 +107,18 @@ def needs_receipt(db, task_id):
         ):
             return True
         if kind == "validated":
+            if (
+                isinstance(payload.get("target"), dict)
+                and payload["target"].get("kind") == "run"
+            ):
+                if selected or expected_target or payload.get("mode") != "full":
+                    return True
+                selected = payload["target"]
+                try:
+                    check_prompt(selected, selected["repository"], question)
+                except (KeyError, TypeError, ValueError):
+                    return True
+                continue
             number = payload.get("pr_number")
             if type(number) is not int or number < 1 or expected_target is not None:
                 return True
@@ -118,10 +133,31 @@ def needs_receipt(db, task_id):
         name = payload.get("name")
         if "name" in payload and (not isinstance(name, str) or not name.strip()):
             return True
+        if name == "rerun_job":
+            if not selected or "repository" not in payload:
+                return True
+            rid, jid, attempt, sha = (
+                payload.get(k) for k in ("run_id", "job_id", "attempt", "sha")
+            )
+            if (
+                not all(type(n) is int and n > 0 for n in (rid, jid, attempt))
+                or str(rid) != selected["value"]
+                or not isinstance(sha, str)
+                or len(sha) != 40
+                or sha != selected.get("sha", sha)
+                or key[1].lower() != job_source(repository, rid, jid)
+            ):
+                return True
+            if kind == "write_dispatched":
+                actions[key] = (rid, jid, attempt, sha)
+            elif actions.get(key) != (rid, jid, attempt, sha) or payload.get(
+                "status"
+            ) not in ("accepted", "failed"):
+                return True
         if kind == "write_dispatched":
             if key[0] in seen:
                 return True
-            if name or "#" in key[1]:
+            if name != "rerun_job" and (name or "#" in key[1]):
                 try:
                     bound_target = f"{repository}#{extract_pr(question, repository)}"
                 except ValueError:
@@ -133,7 +169,11 @@ def needs_receipt(db, task_id):
                     return True
             seen.add(key[0])
             outstanding[key] = name
-        elif payload.get("status") in ("succeeded", "failed", "delivered"):
+        elif (
+            payload.get("status") in ("succeeded", "failed", "delivered")
+            or name == "rerun_job"
+            and payload.get("status") == "accepted"
+        ):
             if (
                 key not in outstanding
                 or outstanding[key] != name

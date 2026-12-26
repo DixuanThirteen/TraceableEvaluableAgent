@@ -44,7 +44,9 @@ class Tool:
         fields = (self.fields or PR_FIELDS).copy()
         if model:
             del fields["repository"]
-        if not self.read_only:
+        if self.name == "rerun_job" and model:
+            fields = {"job_id": fields["job_id"]}
+        elif not self.read_only and not self.fields:
             fields["content"] = {"type": "string", "minLength": 1, "maxLength": 4000}
         return {
             "type": "object",
@@ -67,7 +69,7 @@ class Tool:
 
     def entry(self, version=None):
         params = (self.sample or PR_EXAMPLE).copy()
-        if not self.read_only:
+        if not self.read_only and not self.fields:
             params["content"] = self.example
         entry = {
             "name": self.name,
@@ -85,6 +87,21 @@ class Tool:
                 idempotent=True,
                 errorCodes=[-32602, 401, 403, 404, 409, 422, 429, "5xx"],
                 retry="不自动重试。超时、网络中断或服务端故障可重查，限流时等待额度恢复。",
+            )
+        if self in CI_TOOLS:
+            entry.update(
+                idempotent=self.read_only,
+                errorCodes=[-32602, 401, 403, 404, 409, 410, 422, 429, "5xx"],
+                permission=(
+                    "Actions 读取，检查注释需要 Checks 读取"
+                    if self.read_only
+                    else "Actions 写入，逐次审批"
+                ),
+                retry=(
+                    "限流或超时后可手动重查。"
+                    if self.read_only
+                    else "禁止自动重试，请先核对原运行。"
+                ),
             )
         return entry
 
@@ -205,6 +222,89 @@ REPO_TOOLS = PR_TOOLS + (
         },
     ),
 )
+
+
+ACTION_ID = {"type": "integer", "format": "int64", "minimum": 1, "maximum": 2**53 - 1}
+CI_TOOLS = (
+    Tool(
+        "list_runs",
+        "Actions 运行",
+        "按完整 head_sha、branch、workflow（文件名或数字 ID 字符串）、status（如 failure、in_progress、success）筛选，每页 20 条。",
+        "列出 main 上失败的工作流。",
+        "runs",
+        fields={
+            **REPOSITORY,
+            **{
+                k: {"type": "string", "default": "", "maxLength": n}
+                for k, n in (
+                    ("head_sha", 40),
+                    ("branch", 255),
+                    ("workflow", 255),
+                    ("status", 20),
+                )
+            },
+            "page": page(),
+        },
+        sample={
+            "repository": PR_EXAMPLE["repository"],
+            "branch": "main",
+            "status": "failure",
+        },
+    ),
+    Tool(
+        "list_run_jobs",
+        "作业与步骤",
+        "按 run_id 列出作业、步骤、耗时和可用检查注释，每页 20 条。attempt 默认为 0（最新尝试），failed_only 限失败和超时。重跑前必须使用最新尝试。",
+        "列出这次运行的失败作业和步骤。",
+        "jobs",
+        fields={
+            **REPOSITORY,
+            "run_id": ACTION_ID,
+            "attempt": {**PR_FIELDS["pr_number"], "minimum": 0, "default": 0},
+            "failed_only": {"type": "boolean", "default": False},
+            "page": page(),
+        },
+        sample={"repository": PR_EXAMPLE["repository"], "run_id": 123},
+    ),
+    Tool(
+        "get_job_log_excerpt",
+        "作业日志片段",
+        "按 job_id 和步骤编号 step 读取脱敏日志，context 为错误前后各取行数，最多 10 行。",
+        "失败步骤的日志报了什么错？",
+        "log",
+        fields={
+            **REPOSITORY,
+            "job_id": ACTION_ID,
+            "step": PR_FIELDS["pr_number"],
+            "context": {**page(10, 3), "minimum": 0},
+        },
+        sample={"repository": PR_EXAMPLE["repository"], "job_id": 456, "step": 2},
+    ),
+    Tool(
+        "rerun_job",
+        "重跑失败作业",
+        "仅在用户明确要求重跑时，提交已核实的最新失败作业 job_id，等待单独批准。",
+        "重跑选中的失败作业。",
+        "receipt",
+        impact="GitHub 会重跑该作业及依赖它的下游作业，可能消耗 Actions 分钟数或触发部署。依赖关系无法从作业清单完整确定。",
+        permission=lambda repo: "actions:write",
+        fields={
+            **REPOSITORY,
+            "run_id": ACTION_ID,
+            "job_id": ACTION_ID,
+            "head_sha": {"type": "string", "pattern": "^[a-fA-F0-9]{40}$"},
+            "attempt": PR_FIELDS["pr_number"],
+        },
+        sample={
+            "repository": PR_EXAMPLE["repository"],
+            "run_id": 123,
+            "job_id": 456,
+            "attempt": 1,
+            "head_sha": "a" * 40,
+        },
+    ),
+)
+CI_NAMES = {t.name for t in CI_TOOLS}
 
 
 @dataclass(frozen=True)

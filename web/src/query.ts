@@ -143,7 +143,7 @@ export function isResult(event: QueryEvent, task: TaskSummary) {
   const receipt = event.payload
   if (receipt?.type !== 'receipt') return true
   return !task.needs_receipt && sameRepository(receipt.repository, task.repository) &&
-    (receipt.status === 'succeeded' || receipt.status === 'delivered')
+    (receipt.status === 'succeeded' || receipt.status === 'delivered' || (receipt.name === 'rerun_job' && receipt.status === 'accepted'))
 }
 
 // 列表只接收状态提示，详情优先使用实际步骤和核验结果。
@@ -153,6 +153,10 @@ export function taskState(task: TaskSummary & { events?: QueryEvent[] }, verifie
   if (task.status === 'running' && last === 'awaiting_confirmation') label = '等待确认'
   if (task.status === 'running' && last === 'needs_number') label = '等待补充编号'
   if (task.status === 'cancelled' && last === 'declined') label = '已拒绝'
+  if (task.status === 'succeeded' && task.events?.some(e => e.kind === 'rerun_accepted')) {
+    const phase = task.events.filter(e => e.kind.startsWith('rerun_')).at(-1)
+    label = phase?.kind === 'rerun_completed' ? '回查完成' : phase?.kind === 'rerun_running' ? '重跑中' : '重跑已受理'
+  }
   if (task.needs_receipt) label += ' · 待核对回执'
   const result = verified ?? task.events?.some(e => isResult(e, task)) ?? task.has_result
   const partial = !!result && task.status !== 'running' && (task.status !== 'succeeded' || invalid)
@@ -160,6 +164,8 @@ export function taskState(task: TaskSummary & { events?: QueryEvent[] }, verifie
 }
 
 export const eventLabel: Record<string, string> = {
+  rerun_accepted: 'GitHub 已受理重跑，等待新尝试', rerun_running: '新尝试运行中',
+  rerun_waiting: '新尝试正在排队或等待', rerun_completed: '新尝试已结束',
   started: '创建任务', validated: '核对查询对象', mcp_ready: '连接 MCP 服务',
   model_request: '发送模型请求', model_reply: '接收模型回复',
   tool_request: '调用查询工具', tool_result: '收到查询结果', error: '执行错误',
@@ -266,6 +272,14 @@ export function evidenceFor(task: Task): QueryEvidence {
     if (event.kind === 'validated') validated = true
     if (event.kind !== 'tool_result') continue
     const payload = event.payload
+    if (!task.target && pr !== null && task.events[0]?.payload?.ci === true &&
+        (payload?.runs || payload?.jobs || payload?.log || payload?.commit)) {
+      const item = validated && !task.invalidEvidence && sameRepository(payload?.repository, task.repository) &&
+        repositoryItem(payload, step)
+      if (!item) result.invalid = true
+      else (result.repositoryItems ??= []).push(item)
+      continue
+    }
     if (task.target) {
       // target 由桌面后端在逐项核验请求和来源后附加，不从历史事件中直接读取。
       const item = validated && !task.invalidEvidence && sameRepository(task.target.repository, task.repository) &&

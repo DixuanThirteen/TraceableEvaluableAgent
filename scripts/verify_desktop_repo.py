@@ -3,10 +3,13 @@
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
+import time
 from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 
 from traceable_agent.llm_chat import ask_model
 from traceable_agent.model_config import resolve_model_config
@@ -74,6 +77,26 @@ CASES = [
 ]
 
 
+def quota_wait(detail):
+    """只读验收最多等一次短限流。普通权限错误、未知恢复时间或长等待都直接报告。"""
+    if not re.match(
+        r"GitHub HTTP (403|429)：(?:API 请求额度已用尽|请求触发 GitHub API 速率限制)",
+        detail,
+    ):
+        return None
+    seconds = re.search(r"等待 (\d+) 秒", detail)
+    reset = re.search(r"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)（北京时间 UTC\+8）", detail)
+    if not (seconds or reset):
+        return None
+    delay = int(seconds[1]) if seconds else 0
+    if reset:
+        when = datetime.fromisoformat(reset[1]).replace(
+            tzinfo=timezone(timedelta(hours=8))
+        )
+        delay = max(delay, when.timestamp() - time.time())
+    return int(delay) + 1 if delay < 60 else None
+
+
 def check(i):
     repo, kind, value, prompt, want = CASES[i - 1]
     target = {"repository": repo, "kind": kind, "value": value}
@@ -82,16 +105,25 @@ def check(i):
     if kind == "file":
         target.update(base="master", baseKind="branch")
     thread = "qa" + str(i)
-    t = invoke(
-        action="query",
-        repository=repo,
-        thread_id=thread,
-        question="PR #" + value + " · " + prompt if kind == "pr" else prompt,
-        target=None if kind == "pr" else target,
-        prompt=prompt,
-        interactive=True,
-        confirm_tools=i == 5,
-    )
+    request = {
+        "action": "query",
+        "repository": repo,
+        "thread_id": thread,
+        "question": "PR #" + value + " · " + prompt if kind == "pr" else prompt,
+        "target": None if kind == "pr" else target,
+        "prompt": prompt,
+        "interactive": True,
+        "confirm_tools": i == 5,
+    }
+    t = invoke(**request)
+    if t["status"] == "failed" and not any(
+        e["kind"] in ("tool_result", "write_dispatched") for e in t["events"]
+    ):
+        wait = quota_wait(t["detail"])
+        if wait is not None:
+            print(i, "GitHub 限流，等待", wait, "秒后复验一次", flush=True)
+            time.sleep(wait)
+            t = invoke(**request)
     events = t["events"]
     tools = [e["payload"]["name"] for e in events if e["kind"] == "tool_request"]
     print(i, t["status"], tools, t["detail"][:220], flush=True)

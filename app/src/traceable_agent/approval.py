@@ -6,9 +6,10 @@ import hmac
 import json
 from dataclasses import dataclass
 from threading import Lock
-from time import monotonic
+from time import monotonic, time
 
 from .catalog import QueryError, Tool
+from .ci import job_source
 from .validation import MAX_PR_NUMBER, validate_repository
 
 
@@ -117,12 +118,29 @@ async def execute_write(
         raise QueryError("操作 ID 已处理，禁止重复提交。")
     run.operations.add(op_id)
 
+    ci_write = tool.name == "rerun_job"
+    if ci_write:
+        deadline = int((time() + run.started + run.limit - monotonic()) * 1000)
+        job = run.rerun_candidate
+
     def check():
         if run.remaining < 1:
             raise QueryError("已达到工具执行上限。")
         if not run.full or registry.tools.get(tool.name) is not tool:
             raise QueryError("工具不可用或运行模式已变化。")
-        validate_write(arguments, run.history.repository_for(run.task_id), number)
+        if ci_write:
+            if (
+                not job
+                or run.target.get("kind") != "run"
+                or run.target["value"] != str(arguments.get("run_id"))
+                or arguments.get("repository")
+                != run.history.repository_for(run.task_id)
+                or job["arguments"] != arguments
+                or run.rerun_candidate != job
+            ):
+                raise QueryError("审批目标与已核实的失败作业不一致。")
+        else:
+            validate_write(arguments, run.history.repository_for(run.task_id), number)
         permission = tool.permission(repository) if tool.permission else None
         if not isinstance(permission, str) or not permission:
             raise QueryError("缺少此操作所需的写入权限。")
@@ -136,7 +154,7 @@ async def execute_write(
             tool.name,
             canonical(arguments),
             permission,
-            run.started + run.limit,
+            deadline if ci_write else run.started + run.limit,
         )
 
     op = check()
@@ -145,7 +163,11 @@ async def execute_write(
     await registry.recheck(tool)
     if check() != op:
         raise QueryError("目标、内容或权限已变化，未申请审批。")
-    target = f"{repository}#{number}"
+    target = (
+        job_source(repository, arguments["run_id"], arguments["job_id"])
+        if ci_write
+        else f"{repository}#{number}"
+    )
     audit = {
         "id": op.id,
         "name": op.name,
@@ -155,9 +177,16 @@ async def execute_write(
     preview = {
         "reason": tool.description,
         "target": target,
-        "content": arguments["content"],
+        "content": job["preview"] if ci_write else arguments["content"],
         "impact": tool.impact,
     }
+    if ci_write:
+        audit.update(
+            run_id=arguments["run_id"],
+            attempt=arguments["attempt"],
+            job_id=arguments["job_id"],
+            sha=arguments["head_sha"],
+        )
     if await run.approve_write(run, audit.copy(), preview) is not True:
         run.record("declined", audit)
         run.declined = True
@@ -177,11 +206,21 @@ async def execute_write(
         or receipt.get("name", op.name) != op.name
         or not isinstance(receipt.get("repository", repository), str)
         or receipt.get("repository", repository).lower() != repository.lower()
-        or receipt.get("status") not in ("succeeded", "failed")
+        or receipt.get("status")
+        not in (("accepted", "failed") if ci_write else ("succeeded", "failed"))
+        or ci_write
+        and any(
+            receipt.get(k) != audit[k]
+            for k in ("run_id", "job_id", "attempt", "sha", "name", "repository")
+        )
     ):
         raise QueryError("外部操作结果不明，请先核对回执。")
     result = dict(type="receipt", **audit, status=receipt["status"])
     run.record("evidence", result)
     if receipt["status"] == "failed":
+        if ci_write:
+            raise QueryError(
+                receipt.get("reason") or "重跑未成功，请检查 Actions 权限。"
+            )
         raise QueryError("写入未成功，请查看任务回执。")
     return result

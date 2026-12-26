@@ -31,7 +31,8 @@ function locate() {
   const node = region?.querySelector<HTMLElement>('.task-progress, .pending')
     ?? region?.querySelector<HTMLElement>('.message-list > .result:last-child, .message-list > .message--assistant:last-child')
   if (node) {
-    node.scrollIntoView({ block: 'start' })
+    const current = node.querySelector('[aria-current="step"]') ?? node
+    current.scrollIntoView({ block: 'start' })
     // 矮窗口中整张卡片可能放不下，优先保证补参和确认操作可见。
     const actions = node.querySelector<HTMLElement>('form .line')
     if (region && actions && actions.getBoundingClientRect().bottom > region.getBoundingClientRect().bottom) {

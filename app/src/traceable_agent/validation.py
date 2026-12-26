@@ -6,10 +6,11 @@ from collections import Counter
 from datetime import datetime
 from urllib.parse import quote
 
-from .catalog import PR_TOOLS, REPO_TOOLS
+from . import ci
+from .catalog import CI_NAMES, CI_TOOLS, PR_TOOLS, REPO_TOOLS
 
 MAX_PR_NUMBER = 2_147_483_647
-_SPECS = {tool.name: tool for tool in REPO_TOOLS}
+_SPECS = {tool.name: tool for tool in REPO_TOOLS + CI_TOOLS}
 TOOL_RESULTS = {tool.name: tool.result for tool in PR_TOOLS}
 
 
@@ -452,6 +453,8 @@ def valid_result(name: str, arguments: dict, data: dict) -> bool:
             return False
     elif name not in TOOL_RESULTS or "page" in arguments or "scope" in arguments:
         return False
+    if name in CI_NAMES:
+        return ci.valid_result(name, arguments, data)
     if name not in TOOL_RESULTS:
         return _repository_result(name, arguments, data)
     repo, number = arguments["repository"], arguments["pr_number"]
@@ -516,7 +519,7 @@ def target_label(target, repository):
         raise ValueError("查询对象与仓库不符。")
     kind, value = target.get("kind"), target.get("value")
     fields = {"repository", "kind", "value"}
-    if kind in ("commit", "file", "branch", "tag"):
+    if kind in ("commit", "file", "branch", "tag") or kind == "run" and "sha" in target:
         fields.add("sha")
     if kind == "file":
         fields.update(("base", "baseKind"))
@@ -531,6 +534,13 @@ def target_label(target, repository):
             and int(value) <= MAX_PR_NUMBER
         ):
             return "Issue #" + value
+        if (
+            kind == "run"
+            and re.fullmatch("[1-9][0-9]{0,15}", value)
+            and int(value) < 2**53
+            and ("sha" not in target or _sha(target["sha"]))
+        ):
+            return "CI 运行 " + value
         if value and _sha(target.get("sha")):
             if (
                 kind == "commit"
@@ -561,7 +571,9 @@ def repository_call(name, raw, target, prompt, previous):
                 raise ValueError(f"缺少查询参数 {key}。请补充编号、版本或路径。")
             continue
         v = args[key]
-        if field["type"] == "integer":
+        if field["type"] == "boolean":
+            valid = type(v) is bool
+        elif field["type"] == "integer":
             valid = type(v) is int and field["minimum"] <= v <= field["maximum"]
         else:
             valid = (
@@ -577,6 +589,10 @@ def repository_call(name, raw, target, prompt, previous):
         raise ValueError("请先读取所选 Issue。")
     if kind == "file" and not previous and name != "list_path_commits":
         raise ValueError("请先读取所选文件的提交历史。")
+    if name in CI_NAMES:
+        return ci.bind(
+            name, args, target, prompt, previous, int(value) if kind == "pr" else None
+        )
     if name == "search_work_items":
         if kind != "repository":
             raise ValueError("请仅绑定仓库后搜索 Issue 和 PR。")
@@ -614,10 +630,12 @@ def repository_call(name, raw, target, prompt, previous):
             raise ValueError(mismatch)
     elif name == "get_commit":
         sha = args["sha"].lower()
-        if kind in ("commit", "branch", "tag") and target["sha"].lower().startswith(
-            sha
-        ):
+        if kind in ("commit", "branch", "tag", "run") and target.get(
+            "sha", ""
+        ).lower().startswith(sha):
             args["sha"] = target["sha"]
+        elif known := ci.commit_sha(previous, sha):
+            args["sha"] = known
         elif not (
             kind == "repository"
             and re.search(rf"(?<![a-f0-9]){sha}(?![a-f0-9])", prompt, re.IGNORECASE)
@@ -676,8 +694,16 @@ def check_prompt(target, repository, question):
 
 
 def _repository_history(repository, question, events, status):
-    target = events[0][1]["target"]
-    prompt = check_prompt(target, repository, question)
+    first = events[0][1]
+    if "target" in first:
+        target = first["target"]
+        prompt = check_prompt(target, repository, question)
+    else:
+        number = extract_pr(question, repository)
+        if first.get("pr_number") != number:
+            raise ValueError("PR 编号不符。")
+        target = {"kind": "pr", "repository": repository, "value": str(number)}
+        prompt = question
     if events[0][1].get("repository") != repository:
         raise ValueError("仓库不符。")
     results = []
@@ -693,6 +719,7 @@ def _repository_history(repository, question, events, status):
             if params != args:
                 raise ValueError("请求对象不符。")
         elif kind == "tool_result" and pending and valid_result(pending, args, payload):
+            ci.check_chain(target, results, payload)
             results.append(payload)
             pending = None
         else:
@@ -715,7 +742,7 @@ def history_results(
         events
         and events[0][0] == "validated"
         and isinstance(events[0][1], dict)
-        and "target" in events[0][1]
+        and ("target" in events[0][1] or events[0][1].get("ci") is True)
     ):
         try:
             return _repository_history(repository, question, events, status)
