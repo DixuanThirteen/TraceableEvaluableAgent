@@ -38,6 +38,62 @@ fn choose_source(window: tauri::WebviewWindow) -> Result<Option<String>, String>
 }
 
 #[tauri::command]
+pub async fn save_changelog(
+    window: tauri::WebviewWindow,
+    markdown: String,
+) -> Result<bool, String> {
+    #[cfg(windows)]
+    {
+        tauri::async_runtime::spawn_blocking(move || {
+            use windows_sys::Win32::UI::Controls::Dialogs::{
+                CommDlgExtendedError, GetSaveFileNameW, OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT,
+                OFN_PATHMUSTEXIST, OPENFILENAMEW,
+            };
+            let mut buffer = vec![0u16; 32768];
+            for (slot, c) in buffer.iter_mut().zip("CHANGELOG.md".encode_utf16()) {
+                *slot = c;
+            }
+            let mut dialog = OPENFILENAMEW {
+                lStructSize: size_of::<OPENFILENAMEW>() as u32,
+                hwndOwner: window.hwnd().map_err(|_| "无法获取当前窗口。")?.0,
+                lpstrFilter: windows_sys::w!("Markdown\0*.md\0"),
+                lpstrDefExt: windows_sys::w!("md"),
+                lpstrTitle: windows_sys::w!("保存发布说明"),
+                lpstrFile: buffer.as_mut_ptr(),
+                nMaxFile: buffer.len() as u32,
+                Flags: OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR,
+                ..Default::default()
+            };
+            // Buffer and owner remain valid throughout the blocking native dialog.
+            if unsafe { GetSaveFileNameW(&mut dialog) } == 0 {
+                return if unsafe { CommDlgExtendedError() } == 0 {
+                    Ok(false)
+                } else {
+                    Err("无法打开保存窗口。".into())
+                };
+            }
+            let end = buffer
+                .iter()
+                .position(|&c| c == 0)
+                .ok_or("文件路径过长。")?;
+            let path = String::from_utf16(&buffer[..end]).map_err(|_| "文件路径无效。")?;
+            if !path.to_lowercase().ends_with(".md") {
+                return Err("请使用 .md 文件扩展名。".into());
+            }
+            std::fs::write(path, markdown).map_err(|_| "无法保存发布说明。")?;
+            Ok(true)
+        })
+        .await
+        .map_err(|_| "无法保存发布说明。")?
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (window, markdown);
+        Err("请在 Windows 桌面版中保存。".into())
+    }
+}
+
+#[tauri::command]
 pub async fn manage_data(
     agent: State<'_, Agent>,
     window: tauri::WebviewWindow,

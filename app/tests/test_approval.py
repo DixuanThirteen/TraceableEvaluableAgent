@@ -17,6 +17,7 @@ from traceable_agent.catalog import (
     CI_TOOLS,
     DEPS_TOOLS,
     PR_TOOLS,
+    RELEASE_TOOLS,
     REPO_TOOLS,
     QueryError,
 )
@@ -98,7 +99,12 @@ def test_isolate_bad_service_and_reconnect(fault, reason):
             (*services.BUILTINS, fixture_service()), full=True
         ) as reg:
             assert (
-                len(reg.tools) == len(REPO_TOOLS) + len(CI_TOOLS) + len(DEPS_TOOLS) + 1
+                len(reg.tools)
+                == len(REPO_TOOLS)
+                + len(CI_TOOLS)
+                + len(DEPS_TOOLS)
+                + len(RELEASE_TOOLS)
+                + 1
             )
             assert all(not m["issues"] for m in reg.modules)
             assert reg.modules[-1]["tools"][0]["readOnly"] is False
@@ -116,7 +122,9 @@ def test_duplicate_manifest_entries_cannot_shadow_pr():
     async def verify():
         async with open_registry((*services.BUILTINS, duplicate), full=True) as reg:
             assert PR_TOOLS[0].name not in reg.tools
-            assert len(reg.tools) == len(REPO_TOOLS) + len(CI_TOOLS) + len(DEPS_TOOLS)
+            assert len(reg.tools) == len(REPO_TOOLS) + len(CI_TOOLS) + len(
+                DEPS_TOOLS
+            ) + len(RELEASE_TOOLS)
 
     asyncio.run(verify())
 

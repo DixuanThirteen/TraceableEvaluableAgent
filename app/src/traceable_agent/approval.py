@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from threading import Lock
 from time import monotonic, time
 
+from . import release
 from .catalog import QueryError, Tool
 from .ci import job_source
 from .validation import MAX_PR_NUMBER, validate_repository
@@ -119,7 +120,8 @@ async def execute_write(
     run.operations.add(op_id)
 
     ci_write = tool.name == "rerun_job"
-    if ci_write:
+    publishing = tool.name == "create_release"
+    if ci_write or publishing:
         deadline = int((time() + run.started + run.limit - monotonic()) * 1000)
         job = run.rerun_candidate
 
@@ -128,7 +130,16 @@ async def execute_write(
             raise QueryError("已达到工具执行上限。")
         if not run.full or registry.tools.get(tool.name) is not tool:
             raise QueryError("工具不可用或运行模式已变化。")
-        if ci_write:
+        if publishing:
+            if (
+                arguments.get("repository") != run.history.repository_for(run.task_id)
+                or not run.target
+                or run.target["repository"] != repository
+                or run.target.get("sha", arguments["target_sha"])
+                != arguments["target_sha"]
+            ):
+                raise QueryError("发布仓库与绑定对象不一致。")
+        elif ci_write:
             if (
                 not job
                 or run.target.get("kind") != "run"
@@ -154,7 +165,7 @@ async def execute_write(
             tool.name,
             canonical(arguments),
             permission,
-            deadline if ci_write else run.started + run.limit,
+            deadline if ci_write or publishing else run.started + run.limit,
         )
 
     op = check()
@@ -166,7 +177,11 @@ async def execute_write(
     target = (
         job_source(repository, arguments["run_id"], arguments["job_id"])
         if ci_write
-        else f"{repository}#{number}"
+        else (
+            f"{repository}@{arguments['tag']}"
+            if publishing
+            else f"{repository}#{number}"
+        )
     )
     audit = {
         "id": op.id,
@@ -177,7 +192,7 @@ async def execute_write(
     preview = {
         "reason": tool.description,
         "target": target,
-        "content": job["preview"] if ci_write else arguments["content"],
+        "content": job["preview"] if ci_write else arguments.get("content"),
         "impact": tool.impact,
     }
     if ci_write:
@@ -187,7 +202,25 @@ async def execute_write(
             job_id=arguments["job_id"],
             sha=arguments["head_sha"],
         )
-    if await run.approve_write(run, audit.copy(), preview) is not True:
+    if publishing:
+        audit.update(
+            tag=arguments["tag"],
+            sha=arguments["target_sha"],
+            visibility=arguments["visibility"],
+            create_tag=arguments["create_tag"],
+        )
+        preview = release.preview(arguments)
+    while True:
+        decision = await run.approve_write(run, audit.copy(), preview)
+        if not publishing or not isinstance(decision, dict) or "edit" not in decision:
+            break
+        if check() != op:
+            raise QueryError("发布参数已变化，审批已失效。")
+        # 编辑仅生成新预览。新的 ticket 和签名必须绑定最终正文。
+        arguments = {**arguments, "body": decision["edit"]}
+        preview = release.preview(arguments)
+        op = check()
+    if decision is not True:
         run.record("declined", audit)
         run.declined = True
         return None
@@ -208,6 +241,8 @@ async def execute_write(
         or receipt.get("repository", repository).lower() != repository.lower()
         or receipt.get("status")
         not in (("accepted", "failed") if ci_write else ("succeeded", "failed"))
+        or publishing
+        and not release.valid_receipt(receipt, audit)
         or ci_write
         and any(
             receipt.get(k) != audit[k]
@@ -216,8 +251,18 @@ async def execute_write(
     ):
         raise QueryError("外部操作结果不明，请先核对回执。")
     result = dict(type="receipt", **audit, status=receipt["status"])
+    if publishing and receipt["status"] == "succeeded":
+        result.update(
+            release_id=receipt["release_id"],
+            url=receipt["url"],
+            tag_created=receipt["tag_created"],
+        )
     run.record("evidence", result)
     if receipt["status"] == "failed":
+        if publishing:
+            raise QueryError(
+                receipt.get("reason") or "创建发布失败，请检查标签和写入权限。"
+            )
         if ci_write:
             raise QueryError(
                 receipt.get("reason") or "重跑未成功，请检查 Actions 权限。"

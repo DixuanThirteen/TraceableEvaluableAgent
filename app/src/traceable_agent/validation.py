@@ -6,11 +6,22 @@ from collections import Counter
 from datetime import datetime
 from urllib.parse import quote
 
-from . import ci, deps
-from .catalog import CI_NAMES, CI_TOOLS, DEPS_NAMES, DEPS_TOOLS, PR_TOOLS, REPO_TOOLS
+from . import ci, deps, release
+from .catalog import (
+    CI_NAMES,
+    CI_TOOLS,
+    DEPS_NAMES,
+    DEPS_TOOLS,
+    PR_TOOLS,
+    RELEASE_NAMES,
+    RELEASE_TOOLS,
+    REPO_TOOLS,
+)
 
 MAX_PR_NUMBER = 2_147_483_647
-_SPECS = {tool.name: tool for tool in REPO_TOOLS + CI_TOOLS + DEPS_TOOLS}
+_SPECS = {
+    tool.name: tool for tool in REPO_TOOLS + CI_TOOLS + DEPS_TOOLS + RELEASE_TOOLS
+}
 TOOL_RESULTS = {tool.name: tool.result for tool in PR_TOOLS}
 
 
@@ -455,6 +466,8 @@ def valid_result(name: str, arguments: dict, data: dict) -> bool:
         return False
     if name in DEPS_NAMES:
         return deps.valid_result(name, arguments, data)
+    if name in RELEASE_NAMES:
+        return release.valid_result(name, arguments, data)
     if name in CI_NAMES:
         return ci.valid_result(name, arguments, data)
     if name not in TOOL_RESULTS:
@@ -601,6 +614,8 @@ def repository_call(name, raw, target, prompt, previous):
     mismatch = "工具参数与当前对象或问题不符。请核对编号、版本和路径。"
     if name in DEPS_NAMES:
         return deps.bind(name, args, target, prompt, previous)
+    if name in RELEASE_NAMES:
+        return release.bind(name, args, target, prompt, previous)
     if kind == "issue" and not previous and name != "get_issue":
         raise ValueError("请先读取所选 Issue。")
     if kind == "file" and not previous and name != "list_path_commits":

@@ -69,7 +69,7 @@ function close() {
         </div>
         <button class="secondary trailing" :disabled="loading" @click="open()">重新连接</button>
       </div>
-      <p>{{ full ? '每项写入都需要你单独批准。' : '仅允许读取，写入工具不会启用。' }}仓库查询最多调用 2 次，依赖查询和 CI 排查各最多 8 次，包含重跑后的状态查询。</p>
+      <p>{{ full ? '每项写入都需要你单独批准。' : '仅允许读取，写入工具不会启用。' }}仓库查询最多调用 2 次，依赖查询、版本发布和 CI 排查各最多 8 次，包含重跑后的状态查询。</p>
       <p v-if="loading" class="pending" role="status"><LoaderCircle class="spin" :size="16" />正在核对本机 MCP 服务…</p>
       <p v-else-if="error" class="error-text" role="alert">无法读取本机清单。请重新连接或检查 Agent 安装文件。</p>
       <div v-else class="catalog-list" tabindex="0" role="region" aria-label="本机工具清单">

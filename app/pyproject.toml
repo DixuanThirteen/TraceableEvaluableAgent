@@ -1,6 +1,6 @@
 [project]
 name = "traceable-agent"
-version = "0.2.2"
+version = "0.2.3"
 description = "Query public GitHub PRs through MCP and inspect local execution history"
 authors = [
     { name = "dixuan", email = "dixuan_li@qq.com" }
@@ -29,4 +29,5 @@ dev = [
 ]
 packaging = [
     "pyinstaller>=6.17,<7",
+    "tzdata>=2026.6",
 ]

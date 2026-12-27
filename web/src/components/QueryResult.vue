@@ -9,6 +9,7 @@ import { discussionLabels, evidenceFor, fileLabel, formatTime, isResult, validat
 import OverviewPanel from './OverviewPanel.vue'
 import AnswerText from './AnswerText.vue'
 import ExecutionPath from './ExecutionPath.vue'
+import ChangelogEditor from './ChangelogEditor.vue'
 import CopyText from './CopyText.vue'
 import FileDiff from './FileDiff.vue'
 import { targetLabel } from '../threads'
@@ -124,6 +125,8 @@ async function openSource(commentId?: number, scope?: string) {
       </div>
       <details v-for="item in items" :key="item.step + item.label" class="extra" open>
         <summary><ChevronRight :size="14" />{{ item.label }}</summary>
+        <ChangelogEditor v-if="item.label === '发布说明草稿'" :key="task.id + item.step"
+          :initial="String(task.events[item.step]?.payload.markdown ?? '')" />
         <pre tabindex="0">{{ item.text }}</pre>
         <button @click="path?.locate(item.step)">定位第 {{ item.step + 1 }} 步</button>
       </details>

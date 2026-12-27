@@ -173,7 +173,11 @@ async def open_registry(services, *, full=False, github_token=None):
             if not expected:
                 continue
             ready = asyncio.get_running_loop().create_future()
-            token = github_token if service.id in ("repo", "ci", "deps") else None
+            token = (
+                github_token
+                if service.id in ("repo", "ci", "deps", "release")
+                else None
+            )
             task = asyncio.create_task(
                 _serve(service, expected, conflicts, token, ready, closing, registry)
             )

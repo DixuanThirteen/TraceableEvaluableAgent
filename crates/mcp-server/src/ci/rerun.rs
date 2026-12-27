@@ -32,7 +32,7 @@ fn decode(s: &str) -> Option<[u8; 32]> {
     }
     Some(bytes)
 }
-fn live(deadline: i64) -> bool {
+pub(crate) fn live(deadline: i64) -> bool {
     let remaining = deadline.saturating_sub(Timestamp::now().as_millisecond());
     (1..=600_000).contains(&remaining)
 }
@@ -44,12 +44,21 @@ impl Approval {
         })
     }
     fn verify(&self, q: &RerunQuery, meta: &Value) -> Option<i64> {
+        self.consume("rerun_job", "actions:write", q, meta)
+    }
+    pub(crate) fn consume(
+        &self,
+        name: &str,
+        permission: &str,
+        q: &impl Serialize,
+        meta: &Value,
+    ) -> Option<i64> {
         let deadline = meta["deadline"].as_i64()?;
         let op = meta["id"].as_str()?;
         let task = meta["task"].as_str()?;
         if task.is_empty()
             || decode(op).is_none()
-            || meta["permission"] != "actions:write"
+            || meta["permission"] != permission
             || !live(deadline)
         {
             return None;
@@ -61,8 +70,7 @@ impl Approval {
             ("permission", &meta["permission"]),
             ("task", &meta["task"]),
         ]);
-        let body =
-            serde_json::to_vec(&(fields, "rerun_job", serde_json::to_string(q).ok()?)).ok()?;
+        let body = serde_json::to_vec(&(fields, name, serde_json::to_string(q).ok()?)).ok()?;
         let mut mac = Hmac::<Sha256>::new_from_slice(&self.key).ok()?;
         mac.update(&body);
         mac.verify_slice(&decode(meta["signature"].as_str()?)?)

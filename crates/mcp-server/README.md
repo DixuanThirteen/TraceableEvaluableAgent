@@ -1,8 +1,8 @@
 # 代码仓库 MCP 服务
 
-v0.2.2 提供七个只读仓库工具、四个 CI 工具和三个[依赖与漏洞查询工具](../../docs/使用指南.md#查询依赖变化与漏洞公告)。在仓库根目录运行 `cargo build --locked -p traceable-mcp-server` 和 `uv sync --locked --project app`，再运行 `uv run --locked --project app traceable-agent tools` 检查本机清单。完整示例见[使用指南](../../docs/使用指南.md#从-issue-追到变更和评审人)。
+v0.2.3 开发版提供七个仓库工具、四个 CI 工具、三个[依赖与漏洞查询工具](../../docs/使用指南.md#查询依赖变化与漏洞公告)和四个发布工具。在仓库根目录运行 `cargo build --locked -p traceable-mcp-server` 和 `uv sync --locked --project app`，再运行 `uv run --locked --project app traceable-agent tools` 检查本机清单。完整示例见[使用指南](../../docs/使用指南.md#从-issue-追到变更和评审人)。
 
-Windows 调试构建的 stdio 入口为 `target/debug/traceable-mcp-server.exe`。标准输出只传 MCP 协议消息。客户端先初始化，再通过 `tools/list` 查看参数定义，通过 `tools/call` 调用。应用内置清单另列出版本、结果字段、幂等性、常见错误与重试建议。默认只读，完整模式额外提供需要单次审批的重跑工具。
+Windows 调试构建的 stdio 入口为 `target/debug/traceable-mcp-server.exe`。标准输出只传 MCP 协议消息。客户端先初始化，再通过 `tools/list` 查看参数定义，通过 `tools/call` 调用。应用内置清单另列出版本、结果字段、幂等性、常见错误与重试建议。默认只读，完整模式额外提供需要单次审批的重跑和创建发布工具。
 
 ## 参数与证据
 
@@ -41,6 +41,19 @@ Windows 调试构建的 stdio 入口为 `target/debug/traceable-mcp-server.exe`�
 详见[排查和重跑 GitHub Actions](../../docs/使用指南.md#排查和重跑-github-actions)。
 
 仓库服务默认匿名读取公开仓库，不自动重试或跟随重定向。桌面端授权后，Agent 用 `--github-stdin` 启动独立子进程，在 MCP 初始化前传入本机凭据帧。令牌仅用于固定 GitHub API，读取前检查仓库公开性。遇到 403 或 429 请检查权限或额度，额度耗尽时根据提示等待恢复。
+
+## 版本发布
+
+发布服务通过 `--release` 启动。桌面端可选「版本区间」，例如选择 v0.2.1 到 v0.2.2，询问「这两个版本之间合并了哪些 PR？生成分组发布说明」。选择单个提交后可以要求「为该提交创建 GitHub 远端草稿，标签为 v1.0-test」。
+
+| 工具 | 业务参数 | 返回与范围 |
+| --- | --- | --- |
+| L01 `list_releases` | 可选 `tag`、`page` | 每页 10 条。按发布时间识别首次发布，草稿不计入。最多核对 1,000 条可见记录，超出时标记未知并阻止创建。 |
+| L02 `list_release_changes` | 完整 `base_sha`、`target_sha`，可选 `page` | 每页 20 个提交，按本页合并提交去重 PR，核实最多 30 个明确引用的编号。排除项、缺失项和来源单独列出。 |
+| L03 `draft_changelog` | 与 L02 相同 | 按本页证据生成 Markdown。可编辑、复制、另存为 .md。未取全时草稿会提示核对其他页和缺失数据。 |
+| L04 `create_release` | `tag`、`target_sha`、`title`、`body`、`visibility`，新标签标志 `create_tag` 由程序绑定 | 支持远端草稿 `draft`、预发布 `prerelease` 和正式发布 `published`。需要完整模式、Contents 写权限和单次确认。 |
+
+先用 L01 核对拟发布标签。已有同名发布或标签指向其他提交时停止。审批框中编辑正文后，点击「更新预览，暂不发布」，核对新预览后再决定是否允许本次写入。创建后按远端 ID 回查正文、状态、链接和目标。结果不明时先去 GitHub 核对，禁止自动重发。
 
 ## 复验
 

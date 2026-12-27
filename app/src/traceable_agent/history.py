@@ -9,6 +9,7 @@ from typing import Self
 from uuid import uuid4
 
 from . import recovery, storage, threads
+from .catalog import QueryError
 from .model_config import redact_text
 from .replies import public_event, visible_reply
 from .runtime import runtime_path
@@ -257,6 +258,20 @@ class History:
         )
         # 用一条 SQL 同时检查状态并写入，防止另一连接在检查和写入之间取消任务。
         with self._db:
+            if kind == "write_dispatched" and payload.get("name") == "create_release":
+                # 多个桌面/CLI 进程可能同时通过远端预检。登记派发时按仓库和标签互斥。
+                self._db.execute("BEGIN IMMEDIATE")
+                duplicate = self._db.execute(
+                    """SELECT 1 FROM events e JOIN tasks t ON t.id=e.task_id
+                       WHERE e.kind='write_dispatched' AND t.status='running'
+                         AND t.session_id=(SELECT session_id FROM tasks WHERE id=?)
+                         AND json_valid(e.payload)
+                         AND json_extract(e.payload,'$.name')='create_release'
+                         AND json_extract(e.payload,'$.tag')=? LIMIT 1""",
+                    (task_id, saved["tag"]),
+                ).fetchone()
+                if duplicate:
+                    raise QueryError("该仓库的同名标签正在发布，已阻止重复提交。")
             write = self._db.execute(
                 """INSERT INTO events(task_id, kind, payload, elapsed_ms)
                    SELECT id, ?, ?, ? FROM tasks WHERE id = ? AND status = 'running'""",

@@ -1,5 +1,6 @@
 mod actions;
 mod dependencies;
+mod releases;
 use std::sync::{Arc, Mutex};
 
 use rmcp::{
@@ -142,7 +143,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .await?;
         return Ok(());
     }
-    if ci {
+    let release = std::env::args().nth(1).as_deref() == Some("--release");
+    if ci || release {
         let approval = if std::env::args().any(|a| a == "--approval-stdin") {
             let mut line = String::new();
             input.read_line(&mut line).await?;
@@ -159,6 +161,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         } else {
             None
         };
+        if release {
+            releases::Releases::new(github, approval)
+                .serve((input, stdout()))
+                .await?
+                .waiting()
+                .await?;
+            return Ok(());
+        }
         actions::Actions::new(github, approval)
             .serve((input, stdout()))
             .await?

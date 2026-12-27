@@ -6,6 +6,7 @@ import { thinkingConflict, type Thinking } from './thinking'
 import type { ModelSettings } from './useModelSettings'
 import type { Operation, Selection, Snapshot, Thread, Turn } from './threads'
 
+const releases = /发布|远端草稿|远程草稿|更新日志|变更日志|版本说明|changelog|releases?(?![a-z0-9_.\-/]| *分支)|版本之间|两个版本|版本变更/i
 const dependencies = /依赖|引入链|谁引入|由谁引入|哪些包|包版本|漏洞|安全公告|锁文件|锁定版本|lockfile|package-lock|uv\.lock|Cargo\.lock|dependencies|dependency|vulnerabilit|\bOSV\b/i
 
 function wantsRepositoryQuery(text: string) {
@@ -15,7 +16,7 @@ function wantsRepositoryQuery(text: string) {
   const search = /搜|找|查|列|有哪|最近|最新|多少|未关闭|开放|待处理|open|closed|list|search|find/i
   const items = /issue|pr\b|pull request|工单|工作项|缺陷|待办|合并请求|bug|问题单/i
   const actions = /\b(?:ci|actions|workflows?|rerun|jobs?)\b|工作流|流水线|重跑|持续集成|(?:检查|构建|测试|作业).{0,6}(?:失败|不通过|没通过|未通过|没过)|失败的?(?:检查|构建|测试|作业)|failed checks?|checks? (?:have )?fail(?:ed|ing)?/i
-  return dependencies.test(text) || actions.test(text) || reference.test(text) || history.test(text) || (search.test(text) && items.test(text))
+  return releases.test(text) || dependencies.test(text) || actions.test(text) || reference.test(text) || history.test(text) || (search.test(text) && items.test(text))
 }
 
 export function useChats(settings?: ModelSettings) {
@@ -62,7 +63,7 @@ export function useChats(settings?: ModelSettings) {
   const queryTarget = computed<Selection | null>(() => {
     const item = target.value
     if (item) {
-      if (item.kind === 'range' && !dependencies.test(draft.value)) return null
+      if (item.kind === 'range' && !dependencies.test(draft.value) && !releases.test(draft.value) && !/变更|变化|提交|合并|PR|Issue|比较|改动/i.test(draft.value)) return null
       const { repository, kind, value, base, baseKind } = item
       return { repository, kind, value, ...(base ? { base, baseKind } : {}), ...(kind === 'range' ? { valueKind: item.valueKind } : {}) }
     }
