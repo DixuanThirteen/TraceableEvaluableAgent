@@ -50,7 +50,7 @@ export function useQueries() {
         threadId, repository, question, thinking, modelRevision, onProgress,
         ...('number' in attachment ? { prNumber: attachment.number } : { target: attachment.target }),
         ...(attachment.parentId ? { parentId: attachment.parentId } : {}),
-        ...(full.value && ('number' in attachment || (attachment.target.kind === 'run' && !attachment.parentId)) ? { full: true } : {}),
+        ...(full.value && ('number' in attachment || (['run', 'repository', 'range', 'tag', 'branch', 'commit'].includes(attachment.target.kind) && !attachment.parentId)) ? { full: true } : {}),
         ...(confirmTools.value ? { confirmTools: true } : {}),
       })
     } finally {
@@ -74,14 +74,16 @@ export function useQueries() {
     }
   }
 
-  async function decide(approve: boolean, number?: number) {
+  async function decide(approve: boolean, number?: number, edit?: string) {
     const step = progress.value
     const ticket = step?.budget?.ticket
     if (!running.value || cancelling.value || responding.value || ticket == null) return
-    if (step?.budget?.write && approve && (!full.value || performance.now() >= deadline.value)) return
+    const write = step?.budget?.write
+    if (edit !== undefined && (!write?.editable || approve || !edit.trim() || edit.length > 32000)) return
+    if (write && (approve || edit !== undefined) && (!full.value || performance.now() >= deadline.value)) return
     responding.value = true
     try {
-      await invoke('decide_query', { ticket, approve, number })
+      await invoke('decide_query', { ticket, approve, number, ...(edit !== undefined ? { edit } : {}) })
     } catch (reason) {
       if (!running.value || progress.value !== step) return
       responding.value = false

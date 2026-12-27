@@ -23,6 +23,18 @@ export function repositoryItem(p: Row, step: number) {
   const list = (value: unknown, separator = '、') => Array.isArray(value) ? value.join(separator) : ''
   const chains = (r: Row) => Array.isArray(r.chains) ? r.chains.map(c => list(c, ' → ')).join('\n') : ''
   const version = (r: unknown) => row(r) ? String(r.version || '版本未知') + (list(r.declared) ? '（' + list(r.declared) + '）' : '') : '无'
+  if (Array.isArray(p.releases)) return item('发布版本',
+    lines(p.releases, r => [r.tag, r.name, r.draft ? '远端草稿' : r.prerelease ? '预发布' : '正式发布',
+      r.first ? '首次发布' : '', r.published_at, r.sha, r.source_url].filter(Boolean).join(' · ')) ||
+      (p.first_release ? '尚无已发布版本' : '没有匹配的发布'), p.tag_sha, list(p.missing, '\n'))
+  if (Array.isArray(p.commits) && Array.isArray(p.pulls) && Array.isArray(p.issues)) {
+    if (typeof p.markdown === 'string') return item('发布说明草稿', list(p.excluded) && '排除 · ' + list(p.excluded), list(p.missing, '\n'))
+    const format = (r: Row) => [r.title, r.source_url].join(' · ')
+    return item('发布变更 · 共 ' + p.total_commits + ' 个提交',
+      lines(p.commits, format) || '本页没有提交', lines(p.pulls, r => '已合并 PR #' + r.number + ' · ' + format(r)),
+      lines(p.issues, r => 'Issue #' + r.number + ' · ' + format(r) + '\n引用自 ' + list(r.references)),
+      list(p.excluded) && '排除 · ' + list(p.excluded), list(p.missing) && '缺失 · ' + list(p.missing))
+  }
   if (Array.isArray(p.dependencies)) return item('依赖与引入链 · ' + p.manifest_path,
     lines(p.dependencies, r => [r.name + ' · ' + version(r) + ' · ' + (r.direct ? '直接' : '间接'), chains(r)].join('\n')) || '本页没有匹配的依赖',
     Array.isArray(p.sources) ? p.sources.slice(1).join('\n') : '')

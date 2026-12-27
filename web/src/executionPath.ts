@@ -1,6 +1,7 @@
 import { eventLabel, type Progress, type QueryEvent } from './query'
 
 export const toolLabels: Record<string, string> = {
+  list_releases: '查询发布版本', list_release_changes: '核对发布变更', draft_changelog: '生成发布说明', create_release: '创建并核对发布',
   inspect_dependencies: '追溯依赖与引入链', diff_lockfile: '比较依赖版本', check_vulnerabilities: '核对 OSV 公告',
   list_runs: '查找工作流运行', list_run_jobs: '读取作业和步骤', get_job_log_excerpt: '读取脱敏日志', rerun_job: '重跑失败作业',
   search_work_items: '搜索 Issue 和 PR', get_issue: '读取 Issue 详情', get_commit: '读取提交详情',

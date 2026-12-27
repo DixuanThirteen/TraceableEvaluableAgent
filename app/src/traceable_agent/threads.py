@@ -150,6 +150,8 @@ def summaries(db, keyword=""):
                         AND json_valid(e.payload) AND json_extract(e.payload,'$.ci')=1) THEN 'ci:'||t.status
                     WHEN t.id IS NOT NULL AND EXISTS(SELECT 1 FROM events e WHERE e.task_id=t.id AND e.kind='validated'
                         AND json_valid(e.payload) AND json_extract(e.payload,'$.deps')=1) THEN 'deps:'||t.status
+                    WHEN t.id IS NOT NULL AND EXISTS(SELECT 1 FROM events e WHERE e.task_id=t.id AND e.kind='validated'
+                        AND json_valid(e.payload) AND json_extract(e.payload,'$.release')=1) THEN 'release:'||t.status
                     WHEN t.id IS NOT NULL THEN 'repo:'||t.status
                     WHEN json_extract(o.snapshot,'$.kind')='run' THEN 'ci:succeeded'
                     WHEN o.snapshot IS NOT NULL THEN 'repo:succeeded'

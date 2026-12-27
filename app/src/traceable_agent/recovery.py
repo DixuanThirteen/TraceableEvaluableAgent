@@ -85,6 +85,7 @@ def needs_receipt(db, task_id):
     repository = repository.lower()
     expected_target = None
     selected = None
+    publishing = False
     actions = {}
     outstanding = {}
     seen = set()
@@ -107,6 +108,20 @@ def needs_receipt(db, task_id):
         ):
             return True
         if kind == "validated":
+            if payload.get("release") is True:
+                try:
+                    selected = payload["target"]
+                    if (
+                        payload.get("mode") != "full"
+                        or selected["repository"].lower() != repository
+                        or publishing
+                    ):
+                        return True
+                    check_prompt(selected, selected["repository"], question)
+                    publishing = True
+                except (KeyError, ValueError, TypeError, AttributeError):
+                    return True
+                continue
             if (
                 isinstance(payload.get("target"), dict)
                 and payload["target"].get("kind") == "run"
@@ -133,6 +148,29 @@ def needs_receipt(db, task_id):
         name = payload.get("name")
         if "name" in payload and (not isinstance(name, str) or not name.strip()):
             return True
+        if name == "create_release":
+            from . import release
+
+            if (
+                not publishing
+                or "repository" not in payload
+                or not release._valid_tag(payload.get("tag"))
+                or not release._sha(payload.get("sha"))
+                or payload.get("visibility") not in tuple(release.STATES)
+                or type(payload.get("create_tag")) is not bool
+                or key[1].partition("@")[0].lower() != repository
+                or key[1].partition("@")[2] != payload["tag"]
+                or selected.get("sha", payload["sha"]) != payload["sha"]
+            ):
+                return True
+            if kind == "write_dispatched":
+                actions[key] = payload
+            elif (
+                key not in actions
+                or payload.get("status") not in ("failed", "succeeded")
+                or not release.valid_receipt(payload, actions[key])
+            ):
+                return True
         if name == "rerun_job":
             if not selected or "repository" not in payload:
                 return True
@@ -157,7 +195,7 @@ def needs_receipt(db, task_id):
         if kind == "write_dispatched":
             if key[0] in seen:
                 return True
-            if name != "rerun_job" and (name or "#" in key[1]):
+            if name not in ("rerun_job", "create_release") and (name or "#" in key[1]):
                 try:
                     bound_target = f"{repository}#{extract_pr(question, repository)}"
                 except ValueError:

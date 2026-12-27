@@ -65,6 +65,18 @@ export function checksFor(task: Task, evidence: Evidence, hasFacts: boolean, new
   return notes
 }
 
+function matchesReleaseLink(url: unknown, repository: string, tag: string, draft: boolean) {
+  const prefix = 'https://github.com/' + repository + '/releases/tag/'
+  if (typeof url !== 'string' || url.slice(0, prefix.length).toLowerCase() !== prefix.toLowerCase()) return false
+  const path = url.slice(prefix.length)
+  if (/[\s?#]/.test(path)) return false
+  try {
+    return decodeURIComponent(path) === tag || (draft && /^untagged-[a-z0-9-]+$/i.test(path))
+  } catch {
+    return false
+  }
+}
+
 // 结构化证据只展示对应类型的文本字段。来源定位到本地事件，绝不打开载荷中的地址。
 export function taskItems(task: Task): Fact[] {
   const items: Fact[] = []
@@ -94,6 +106,22 @@ export function taskItems(task: Task): Fact[] {
         if (text(p.id) && text(p.status) && text(p.target)) {
           const sent = task.events.find(e => e.kind === 'write_dispatched' && e.payload?.id === p.id)
           if (sent && (sent.payload.name !== p.name || sent.payload.target !== p.target)) break
+          if (p.name === 'create_release') {
+            if (!sent || task.needs_receipt || task.invalidEvidence || task.events.indexOf(sent) >= step ||
+                !sameRepository(sent.payload.repository, task.repository) || !text(p.tag) || sent.payload.tag !== p.tag ||
+                !text(p.sha) || !/^[0-9a-f]{40}$/.test(p.sha) || sent.payload.sha !== p.sha ||
+                typeof p.create_tag !== 'boolean' || p.create_tag !== sent.payload.create_tag ||
+                !sameRepository(p.target.slice(0, p.target.indexOf('@')), task.repository) || p.target.slice(p.target.indexOf('@') + 1) !== p.tag ||
+                sent.payload.visibility !== p.visibility || !text(p.visibility) || !['draft', 'prerelease', 'published'].includes(p.visibility)) break
+            const draft = p.visibility === 'draft'
+            if (p.status === 'failed') add('发布回执', '创建失败 · ' + p.target)
+            else if (p.status === 'succeeded' && Number.isSafeInteger(p.release_id) && Number(p.release_id) > 0 &&
+                (p.tag_created === p.create_tag || (draft && p.tag_created === false)) &&
+                matchesReleaseLink(p.url, task.repository, p.tag, draft))
+              add('发布回执', [p.target, draft ? '远端草稿' : p.visibility === 'prerelease' ? '预发布' : '正式发布',
+                'ID ' + p.release_id, p.sha, p.url].join('\n'))
+            break
+          }
           if (p.name === 'rerun_job') {
             if (sent && !task.needs_receipt && (p.status === 'accepted' || p.status === 'failed'))
               add('重跑回执', (p.status === 'accepted' ? 'GitHub 已受理，最终状态见新尝试' : '重跑请求未成功') + '\n' + p.target)

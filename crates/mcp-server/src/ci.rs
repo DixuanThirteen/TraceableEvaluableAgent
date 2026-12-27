@@ -1,6 +1,6 @@
 //! Actions 只使用固定 API 路径。工作流、检查和日志响应中的 URL 不是请求地址。
 mod logs;
-mod rerun;
+pub(crate) mod rerun;
 pub use logs::LogQuery;
 pub use rerun::{Approval, RerunQuery};
 

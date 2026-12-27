@@ -107,7 +107,7 @@ defineExpose({ show })
         :base="kind === 'file' ? base : undefined" :disabled="chat.changing" />
     </div>
     <p v-if="kind === 'run'" class="muted">模型可查询作业、步骤和脱敏日志。重跑失败作业须启用完整模式并单独批准。</p>
-    <p v-else-if="kind === 'range'" class="muted">询问依赖变化时会比较两端的清单与锁文件。请在问题中注明清单路径。</p>
+    <p v-else-if="kind === 'range'" class="muted">可查询区间内的合并 PR、生成发布说明，或指定清单路径比较依赖变化。</p>
     <p v-else-if="kind === 'repository'" class="muted">直接提问即可搜索 Issue 和 PR，也可以指定编号、提交 SHA 或版本和路径。查询结果会发送给模型。</p>
     <p v-else-if="kind === 'file'" class="muted">可查询文件历史和贡献者。询问依赖时会读取对应清单及锁文件。查询结果会发送给模型。</p>
     <p v-else class="muted">模型将按问题调用只读工具。查询结果可能包含正文、评论和变更信息。</p>

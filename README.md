@@ -4,11 +4,11 @@
 
 TraceableEvaluableAgent 是一款面向公开 GitHub 仓库的 AI 助手，提供 Windows 桌面端和命令行。你可以用它了解一次拉取请求（Pull Request，简称 PR）改了什么，也可以复查模型查了哪些数据、用了多长时间，以及回答是否与查询结果一致。
 
-**[下载 v0.2.2 Windows x64 安装包](https://github.com/DixuanThirteen/TraceableEvaluableAgent/releases/download/v0.2.2/TraceableEvaluableAgent_0.2.2_x64-setup.exe)** · [发布说明与 SHA-256](https://github.com/DixuanThirteen/TraceableEvaluableAgent/releases/tag/v0.2.2) · [使用指南](docs/使用指南.md)
+**[下载 v0.2.3 Windows x64 安装包](https://github.com/DixuanThirteen/TraceableEvaluableAgent/releases/download/v0.2.3/TraceableEvaluableAgent_0.2.3_x64-setup.exe)** · [发布说明与 SHA-256](https://github.com/DixuanThirteen/TraceableEvaluableAgent/releases/tag/v0.2.3) · [使用指南](docs/使用指南.md)
 
-**v0.2.2 正式版**新增 3 个[依赖与漏洞查询工具](docs/使用指南.md#查询依赖变化与漏洞公告)。你可以追溯某个包由谁引入，比较 PR 或两个版本间的依赖变化，再按确切版本核对 OSV 漏洞公告。
+**v0.2.3 正式版**新增 4 个[发布工具](docs/使用指南.md#查询版本和创建发布)。你可以核对标签和提交，比较两个版本间的变更，生成带来源的 Markdown 发布说明，并在逐次审批后创建 GitHub 远端草稿、预发布或正式发布。
 
-在桌面端点击 **＋**，绑定公开仓库或选定对象后直接提问。模型可自动查询 PR、搜索工作项、读取 Issue、查看提交和路径历史。[查看桌面提问示例](docs/使用指南.md#在桌面端使用七个仓库工具)。命令行可按 PR 或 CI 运行 ID 提问。
+在桌面端点击 **＋**，绑定公开仓库或选定对象后直接提问。模型可自动查询 PR、搜索工作项、读取 Issue、查看提交和路径历史。[查看桌面提问示例](docs/使用指南.md#在桌面端使用七个仓库工具)。命令行可查询 PR、CI 运行和发布版本。
 
 ## 一次 PR 查询
 

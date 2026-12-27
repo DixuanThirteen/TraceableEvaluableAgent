@@ -24,13 +24,14 @@ const START_ERROR: &str = if tauri::is_dev() {
 const IO_ERROR: &str = "与 Python 服务的通信中断，请刷新历史记录。";
 const FORMAT_ERROR: &str = "Python 服务返回的数据格式有误。";
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Signal {
     Running,
     Decide {
         ticket: u64,
         approve: bool,
         number: Option<i32>,
+        edit: Option<String>,
     },
     Cancel,
     Close,
@@ -90,6 +91,8 @@ struct WritePreview {
     target: String,
     content: String,
     impact: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    editable: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -304,7 +307,7 @@ async fn control(mut stdin: impl AsyncWrite + Unpin, signals: &mut watch::Receiv
     // 主动取消时写入控制消息，保持管道打开，等待 Python 保存并返回终态。
     // 关闭窗口时直接释放写端，Python 通过 EOF 识别连接中断。
     while signals.changed().await.is_ok() {
-        let signal = *signals.borrow_and_update();
+        let signal = signals.borrow_and_update().clone();
         let message = match signal {
             Signal::Running => continue,
             Signal::Close => break,
@@ -313,8 +316,9 @@ async fn control(mut stdin: impl AsyncWrite + Unpin, signals: &mut watch::Receiv
                 ticket,
                 approve,
                 number,
+                edit,
             } => {
-                json!({"action":"decide", "ticket":ticket, "approve":approve, "number":number})
+                json!({"action":"decide", "ticket":ticket, "approve":approve, "number":number,"edit":edit})
             }
         };
         if stdin
@@ -509,7 +513,7 @@ assert 'synthetic-check' not in str(sys.argv) + str(os.environ)
                     Instant::now(),
                     |progress| {
                         if progress.kind == "model_request" {
-                            queries.signal(signal).unwrap();
+                            queries.signal(signal.clone()).unwrap();
                         }
                         Ok(())
                     },
@@ -552,7 +556,7 @@ desktop.main(Path(":memory:"))
                 Duration::from_secs(65),
                 |progress| {
                     if progress.kind == "started" {
-                        queries.signal(signal).unwrap();
+                        queries.signal(signal.clone()).unwrap();
                     }
                     Ok(())
                 },
@@ -603,7 +607,7 @@ desktop.main(Path(":memory:"))
                         assert_eq!(write.content,"preview-only");
                         assert!(!write.reason.is_empty() && !write.impact.is_empty());
                         let signal=match choice {
-                            Some(approve)=>Signal::Decide{ticket,approve,number:None},
+                            Some(approve)=>Signal::Decide{ticket,approve,number:None,edit:None},
                             None=>Signal::Close,
                         };
                         queries.signal(signal).unwrap();
@@ -665,6 +669,7 @@ desktop.main(Path(":memory:"))
                             ticket,
                             approve,
                             number: Some(42),
+                            edit: None,
                         })
                         .unwrap();
                 }

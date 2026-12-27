@@ -26,7 +26,7 @@ def _parser() -> argparse.ArgumentParser:
         help="SQLite 文件，默认为项目下的 data/local/history.sqlite3",
     )
     commands = parser.add_subparsers(dest="command", required=True)
-    query = commands.add_parser("query", help="在线查询 PR 或 GitHub Actions")
+    query = commands.add_parser("query", help="在线查询 PR、GitHub Actions 或发布版本")
     query.add_argument(
         "--full", action="store_true", help="完整模式，每项写入仍须在终端单独批准"
     )
@@ -136,6 +136,26 @@ def _display(task: dict):
     for event in task["events"]:
         if event["kind"] == "tool_result":
             payload = event["payload"]
+            if (
+                "releases" in payload
+                or "target_sha" in payload
+                and "commits" in payload
+            ):
+                _line(payload["source_url"])
+                if "markdown" in payload:
+                    for line in payload["markdown"].splitlines():
+                        _line(line)
+                else:
+                    for key in (
+                        "releases",
+                        "commits",
+                        "pulls",
+                        "issues",
+                        "excluded",
+                        "missing",
+                    ):
+                        for row in payload.get(key, []):
+                            _line(json.dumps(row, ensure_ascii=False))
             if any(k in payload for k in ("dependencies", "changes", "advisories")):
                 _line(payload["source_url"])
                 _line(payload["meta"]["fetched_at"])
@@ -254,7 +274,7 @@ def main() -> int:
                 )
                 return 0 if succeeded else 1
             else:
-                from . import deps
+                from . import deps, release
                 from .agent import run_query
                 from .ci import requested
 
@@ -286,6 +306,7 @@ def main() -> int:
                             os.getenv("TRACEABLE_GITHUB_TOKEN")
                             if requested(args.question, target)
                             or deps.requested(args.question, target)
+                            or release.requested(args.question, target)
                             else None
                         ),
                         approve_write=_approve_write,

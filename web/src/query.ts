@@ -53,7 +53,7 @@ export interface Progress {
     milliseconds: number
     tool: string | null
     ticket: number | null
-    write?: { reason: string; target: string; content: string; impact: string }
+    write?: { reason: string; target: string; content: string; impact: string; editable?: boolean }
   }
 }
 

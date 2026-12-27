@@ -20,7 +20,7 @@ def _send(**message):
 
 
 async def _query(history, request, started, stream, config):
-    from . import ci, deps
+    from . import ci, deps, release
     from .agent import TOOL_LIMIT, run_query, time_limit
 
     loop = asyncio.get_running_loop()
@@ -29,6 +29,9 @@ async def _query(history, request, started, stream, config):
     interactive = request.get("interactive") is True
     ci_query = ci.requested(request.get("question") or "", request.get("target"))
     extended = ci_query or deps.requested(
+        request.get("question") or "", request.get("target")
+    )
+    extended = extended or release.requested(
         request.get("question") or "", request.get("target")
     )
     remaining = limit = ci.LIMIT if extended else TOOL_LIMIT
@@ -63,6 +66,8 @@ async def _query(history, request, started, stream, config):
         nonlocal tool
         tool = audit["name"]
         reply = await ask(run, "awaiting_confirmation", audit, write)
+        if audit["name"] == "create_release" and reply.get("edit") is not None:
+            return {"edit": reply["edit"]}
         return reply.get("approve") is True and reply.get("number") is None
 
     async def review(run, name, number, missing):

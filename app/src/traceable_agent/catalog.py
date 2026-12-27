@@ -44,6 +44,8 @@ class Tool:
         fields = (self.fields or PR_FIELDS).copy()
         if model:
             del fields["repository"]
+        if self.name == "create_release" and model:
+            del fields["create_tag"]
         if self.name == "rerun_job" and model:
             fields = {"job_id": fields["job_id"]}
         elif not self.read_only and not self.fields:
@@ -87,6 +89,19 @@ class Tool:
                 "公开包名与版本查询 OSV"
                 if self.name == "check_vulnerabilities"
                 else "公开仓库 Contents 读取"
+            )
+        if self in RELEASE_TOOLS:
+            entry.update(
+                idempotent=self.read_only,
+                permission=(
+                    "公开仓库读取" if self.read_only else "Contents 写入，逐次审批"
+                ),
+                errorCodes=[-32602, 401, 403, 404, 409, 422, 429, "5xx"],
+                retry=(
+                    "可手动重查。"
+                    if self.read_only
+                    else "结果不明须核实发布记录，禁止自动重试。"
+                ),
             )
         if self in REPO_TOOLS + DEPS_TOOLS:
             entry.update(
@@ -368,6 +383,82 @@ DEPS_TOOLS = (
         },
     ),
 )
+RELEASE_SHA = {"type": "string", "pattern": "^[a-f0-9]{40}$"}
+RELEASE_RANGE = {
+    **REPOSITORY,
+    "base_sha": RELEASE_SHA,
+    "target_sha": RELEASE_SHA,
+    "page": page(),
+}
+RELEASE_SAMPLE = {
+    "repository": DEPS_SAMPLE["repository"],
+    "base_sha": "a" * 40,
+    "target_sha": "b" * 40,
+}
+RELEASE_TOOLS = (
+    Tool(
+        "list_releases",
+        "发布版本",
+        "按 tag 查询版本或列出发布，核实首次发布与提交。每页 10 个。",
+        "v0.2.2 什么时候发布的？",
+        "releases",
+        fields={
+            **REPOSITORY,
+            "tag": {"type": "string", "maxLength": 128, "default": ""},
+            "page": page(),
+        },
+        sample={"repository": DEPS_SAMPLE["repository"], "tag": "v0.2.2"},
+    ),
+    Tool(
+        "list_release_changes",
+        "发布变更",
+        "按完整 base_sha 和 target_sha 汇总提交、合并 PR、明确引用的 Issue 和排除项。每页 20 个提交。",
+        "两个版本之间合并了哪些 PR？",
+        "commits",
+        fields=RELEASE_RANGE,
+        sample=RELEASE_SAMPLE,
+    ),
+    Tool(
+        "draft_changelog",
+        "发布说明草稿",
+        "按完整 base_sha 和 target_sha 核实本页变更并生成分组 Markdown，保留来源。",
+        "为所选区间生成发布说明。",
+        "markdown",
+        fields=RELEASE_RANGE,
+        sample=RELEASE_SAMPLE,
+    ),
+    Tool(
+        "create_release",
+        "创建发布",
+        "按用户指定的标签、目标 SHA、标题、正文及可见性创建 GitHub Release。先按 tag 查询，再单独申请审批。",
+        "确认后创建远端草稿。",
+        "receipt",
+        impact="将写入 GitHub，公开发布可能通知订阅者或触发工作流。",
+        permission=lambda repo: "contents:write",
+        fields={
+            **REPOSITORY,
+            "tag": {"type": "string", "minLength": 1, "maxLength": 128},
+            "target_sha": RELEASE_SHA,
+            "title": {"type": "string", "minLength": 1, "maxLength": 200},
+            "body": {"type": "string", "minLength": 1, "maxLength": 32000},
+            "visibility": {
+                "type": "string",
+                "pattern": "^(draft|prerelease|published)$",
+            },
+            "create_tag": {"type": "boolean"},
+        },
+        sample={
+            "repository": DEPS_SAMPLE["repository"],
+            "target_sha": "b" * 40,
+            "tag": "v1.0",
+            "title": "v1.0",
+            "body": "版本说明",
+            "visibility": "draft",
+            "create_tag": True,
+        },
+    ),
+)
+RELEASE_NAMES = {t.name for t in RELEASE_TOOLS}
 DEPS_NAMES = {t.name for t in DEPS_TOOLS}
 CI_NAMES = {t.name for t in CI_TOOLS}
 

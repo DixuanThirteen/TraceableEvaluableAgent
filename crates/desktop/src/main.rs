@@ -172,8 +172,10 @@ fn decide_query(
     ticket: u64,
     approve: bool,
     number: Option<i32>,
+    edit: Option<String>,
 ) -> Result<(), String> {
     queries.signal(Signal::Decide {
+        edit,
         ticket,
         approve,
         number,
@@ -327,6 +329,7 @@ fn main() {
             query_pr,
             cancel_query,
             decide_query,
+            local_data::save_changelog,
             pr_file_diff,
             tool_catalog,
             query_history,

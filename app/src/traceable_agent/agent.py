@@ -6,9 +6,9 @@ import re
 from collections.abc import Callable
 from time import monotonic
 
-from . import ci, deps
+from . import ci, deps, release
 from .approval import validate_write
-from .catalog import CI_NAMES, DEPS_NAMES, REPO_TOOLS
+from .catalog import CI_NAMES, DEPS_NAMES, RELEASE_NAMES, REPO_TOOLS
 from .history import History
 from .model_config import ModelConfig, ModelConfigError, resolve_model_config
 from .replies import NO_REPLY, visible_reply
@@ -187,9 +187,12 @@ def _validate_calls(
             raise QueryError("请求的工具未注册、在当前模式下不可用或未通过清单核验。")
         if (
             name in DEPS_NAMES
+            or name in RELEASE_NAMES
             or ci_query
             and (name in CI_NAMES or name == "get_commit")
         ):
+            if name == "create_release" and len(calls) != 1:
+                raise QueryError("请单独确认一次发布。")
             if name == "rerun_job" and len(calls) != 1:
                 raise QueryError("请单独确认一个失败作业。")
             bound = target or {
@@ -268,6 +271,27 @@ def _ground_summary(question, summary, overview, files):
     return answer
 
 
+def _query_types(prompt, target, repository):
+    # 仓库名（如 Agent-CI-Test）不代表用户要查询 CI。
+    if not release.requested(prompt, target):
+        ci_query = ci.requested(prompt, target)
+        return ci_query, not ci_query and deps.requested(prompt, target), False
+    subject = re.sub(
+        r"(?<![\w./-])(?:"
+        + re.escape(repository.split("/")[0])
+        + r"/)?"
+        + re.escape(repository.split("/")[1])
+        + r"(?![\w./-])",
+        "",
+        prompt,
+        flags=re.IGNORECASE | re.ASCII,
+    )
+    publishing = release.write_requested(prompt)
+    ci_query = not publishing and ci.requested(subject, target)
+    deps_query = not publishing and not ci_query and deps.requested(subject, target)
+    return ci_query, deps_query, not ci_query and not deps_query
+
+
 async def _query(run: Run, question: str, github_token: str | None, review=None) -> str:
     repository = run.history.repository_for(run.task_id)
     try:
@@ -279,8 +303,7 @@ async def _query(run: Run, question: str, github_token: str | None, review=None)
             number = extract_pr(question, repository)
     except ValueError as error:
         raise QueryError(str(error)) from error
-    ci_query = ci.requested(prompt, run.target)
-    deps_query = not ci_query and deps.requested(prompt, run.target)
+    ci_query, deps_query, release_query = _query_types(prompt, run.target, repository)
     run.record(
         "validated",
         {
@@ -288,6 +311,7 @@ async def _query(run: Run, question: str, github_token: str | None, review=None)
             **({"target": run.target} if run.target else {"pr_number": number}),
             **({"ci": True} if ci_query else {}),
             **({"deps": True} if deps_query else {}),
+            **({"release": True} if release_query else {}),
             "mode": "full" if run.full else "readonly",
         },
     )
@@ -314,6 +338,12 @@ async def _query(run: Run, question: str, github_token: str | None, review=None)
             + "\n已核验的附件 "
             + json.dumps(run.target or {"pr_number": number}, ensure_ascii=False)
         )
+    if release_query:
+        instructions = (
+            release.INSTRUCTIONS
+            + "\n已核验的附件 "
+            + json.dumps(run.target, ensure_ascii=False)
+        )
     messages = [
         {"role": "system", "content": instructions},
         {"role": "user", "content": question},
@@ -322,7 +352,9 @@ async def _query(run: Run, question: str, github_token: str | None, review=None)
         run.config,
         github_token,
         full=run.full and not deps_query,
-        **({"ci": True} if ci_query else {"deps": True} if deps_query else {}),
+        **({"ci": True} if ci_query else {}),
+        **({"deps": True} if deps_query else {}),
+        **({"release": True} if release_query else {}),
     ) as (
         client,
         session,
@@ -358,6 +390,21 @@ async def _query(run: Run, question: str, github_token: str | None, review=None)
                 messages[0][
                     "content"
                 ] += " 本次只能读取，重跑还需要有 Actions 写权限的 GitHub 令牌。"
+        elif release_query:
+            allowed = RELEASE_NAMES - {"create_release"}
+            if run.full and github_token and release.write_requested(prompt):
+                allowed.add("create_release")
+            else:
+                messages[0][
+                    "content"
+                ] += " 本次只能查询或生成本地草稿，写入需要完整模式、Contents 写入令牌和明确的发布请求。"
+            tools = [
+                spec.definition()
+                for name, spec in session.tools.items()
+                if name in allowed
+            ]
+            if not tools:
+                raise QueryError("发布服务未连接，请检查内置工具清单。")
         elif deps_query:
             allowed = DEPS_NAMES.copy()
             if deps.advisory_only(prompt, run.target):
@@ -404,7 +451,7 @@ async def _query(run: Run, question: str, github_token: str | None, review=None)
         ]
         available = (
             {name: session.tools[name] for name in ready["tools"]}
-            if ci_query or deps_query
+            if ci_query or deps_query or release_query
             else session.tools
         )
         if issues:
@@ -448,7 +495,7 @@ async def _query(run: Run, question: str, github_token: str | None, review=None)
                         "模型未取得依赖证据。请明确清单路径、提交或包名和版本。"
                     )
                 if run.remaining == (
-                    ci.LIMIT if ci_query or deps_query else TOOL_LIMIT
+                    ci.LIMIT if ci_query or deps_query or release_query else TOOL_LIMIT
                 ):
                     if ci_query:
                         raise QueryError("模型未查询 CI，请指定运行或工作流后重查。")
@@ -472,6 +519,12 @@ async def _query(run: Run, question: str, github_token: str | None, review=None)
                     summary = "本次未提交重跑请求。" + (
                         "\n" + summary if summary else ""
                     )
+                if release_query:
+                    return (
+                        "本次没有创建远端发布。\n" + summary
+                        if release.write_requested(prompt)
+                        else summary
+                    )
                 if deps_query:
                     return deps.summary(summary, previous)
                 return _ground_summary(question, summary, overview, files)
@@ -488,7 +541,7 @@ async def _query(run: Run, question: str, github_token: str | None, review=None)
                     run.target,
                     prompt,
                     previous,
-                    ci_query or deps_query,
+                    ci_query or deps_query or release_query,
                 )
             except QueryError:
                 run.record("model_reply", {"error": "invalid_tool_calls"})
@@ -496,7 +549,8 @@ async def _query(run: Run, question: str, github_token: str | None, review=None)
             proposals = [
                 args["content"]
                 for name, args in batch.values()
-                if not session.tools[name].read_only and name != "rerun_job"
+                if not session.tools[name].read_only
+                and name not in ("rerun_job", "create_release")
             ]
             if proposals:
                 private_contents.update(proposals)
@@ -539,6 +593,8 @@ async def _query(run: Run, question: str, github_token: str | None, review=None)
                     )
                     if run.declined:
                         return "已拒绝本次写入，未执行该步骤。"
+                    if name == "create_release":
+                        return f"已回查 GitHub {release.STATES[result['visibility']]} · {result['target']} · ID {result['release_id']}\n{result['url']}"
                     if name == "rerun_job":
 
                         async def refresh(rid):
@@ -646,11 +702,12 @@ async def run_query(
         started = monotonic()
     # 在请求模型前绑定仓库，仓库名不由模型提供。
     repository = validate_repository(repository)
-    ci_query = ci.requested(question, target)
-    deps_query = not ci_query and deps.requested(question, target)
+    ci_query, deps_query, release_query = _query_types(question, target, repository)
+    if target is None and release_query:
+        target = {"kind": "repository", "repository": repository, "value": ""}
     if target is not None:
         question = target_label(target, repository) + " · " + question.strip()
-        if not ci.selected_run(target) or parent_id:
+        if not (ci.selected_run(target) or release_query) or parent_id or experiment:
             full = False
     run = Run(
         history,
@@ -667,7 +724,7 @@ async def run_query(
         approve_write=approve_write,
     )
     run.target = target
-    if ci_query or deps_query:
+    if ci_query or deps_query or release_query:
         run.limit += ci.EXTRA_SECONDS
         run.remaining = ci.LIMIT
     worker = asyncio.create_task(_query(run, question, github_token, review))
