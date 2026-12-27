@@ -1,6 +1,6 @@
 # 代码仓库 MCP 服务
 
-v0.2.1 提供七个只读仓库工具和四个 CI 工具。在仓库根目录运行 `cargo build --locked -p traceable-mcp-server` 和 `uv sync --locked --project app`，再运行 `uv run --locked --project app traceable-agent tools` 检查本机清单。完整示例见[使用指南](../../docs/使用指南.md#从-issue-追到变更和评审人)。
+v0.2.2 提供七个只读仓库工具、四个 CI 工具和三个[依赖与漏洞查询工具](../../docs/使用指南.md#查询依赖变化与漏洞公告)。在仓库根目录运行 `cargo build --locked -p traceable-mcp-server` 和 `uv sync --locked --project app`，再运行 `uv run --locked --project app traceable-agent tools` 检查本机清单。完整示例见[使用指南](../../docs/使用指南.md#从-issue-追到变更和评审人)。
 
 Windows 调试构建的 stdio 入口为 `target/debug/traceable-mcp-server.exe`。标准输出只传 MCP 协议消息。客户端先初始化，再通过 `tools/list` 查看参数定义，通过 `tools/call` 调用。应用内置清单另列出版本、结果字段、幂等性、常见错误与重试建议。默认只读，完整模式额外提供需要单次审批的重跑工具。
 
@@ -44,4 +44,4 @@ Windows 调试构建的 stdio 入口为 `target/debug/traceable-mcp-server.exe`�
 
 ## 复验
 
-[验收记录](../../docs/development/代码仓库服务验收.md)包含复验命令和真实公开样例。仅调试构建支持将 `TRACEABLE_GITHUB_API` 指向 `http://127.0.0.1:<port>`。正式构建和携带令牌的客户端始终访问 GitHub。
+仅调试构建支持将 `TRACEABLE_GITHUB_API` 指向 `http://127.0.0.1:<port>`。正式构建和携带令牌的客户端始终访问 GitHub。

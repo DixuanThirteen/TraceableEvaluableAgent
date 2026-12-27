@@ -136,6 +136,11 @@ def _display(task: dict):
     for event in task["events"]:
         if event["kind"] == "tool_result":
             payload = event["payload"]
+            if any(k in payload for k in ("dependencies", "changes", "advisories")):
+                _line(payload["source_url"])
+                _line(payload["meta"]["fetched_at"])
+                for row in payload.get("advisories", []):
+                    _line(row["source_url"])
             if "runs" in payload or "jobs" in payload or "log" in payload:
                 _line(payload["source_url"])
             for key in sections:
@@ -249,13 +254,16 @@ def main() -> int:
                 )
                 return 0 if succeeded else 1
             else:
+                from . import deps
                 from .agent import run_query
                 from .ci import requested
 
                 target = None
                 if args.run is not None:
                     target = {"repository": args.repo, "kind": "run", "value": args.run}
-                elif requested(args.question, None):
+                elif requested(args.question, None) or deps.requested(
+                    args.question, None
+                ):
                     from .validation import extract_pr
 
                     try:
@@ -277,6 +285,7 @@ def main() -> int:
                         github_token=(
                             os.getenv("TRACEABLE_GITHUB_TOKEN")
                             if requested(args.question, target)
+                            or deps.requested(args.question, target)
                             else None
                         ),
                         approve_write=_approve_write,

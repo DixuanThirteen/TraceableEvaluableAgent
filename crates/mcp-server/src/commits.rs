@@ -74,7 +74,7 @@ fn commit_summary(row: &Value, repo: &str, limit: usize) -> Result<(Value, bool)
 }
 
 impl GitHub {
-    async fn resolve_commit(
+    pub(super) async fn resolve_commit(
         &self,
         repo: &str,
         reference: &str,

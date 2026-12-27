@@ -241,7 +241,7 @@ impl GitHub {
         match selected.kind.as_str() {
             "repository" if selected.value.is_empty() => {}
             "issue" if number(&selected.value)? <= i32::MAX as u64 => {}
-            "file" | "branch" | "tag" | "commit" | "run" => {
+            "file" | "branch" | "tag" | "commit" | "run" | "range" => {
                 return self.resolve_selection(selected).await;
             }
             _ => return Err("请检查仓库和查询对象。".into()),

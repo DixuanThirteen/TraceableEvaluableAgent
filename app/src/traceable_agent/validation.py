@@ -6,11 +6,11 @@ from collections import Counter
 from datetime import datetime
 from urllib.parse import quote
 
-from . import ci
-from .catalog import CI_NAMES, CI_TOOLS, PR_TOOLS, REPO_TOOLS
+from . import ci, deps
+from .catalog import CI_NAMES, CI_TOOLS, DEPS_NAMES, DEPS_TOOLS, PR_TOOLS, REPO_TOOLS
 
 MAX_PR_NUMBER = 2_147_483_647
-_SPECS = {tool.name: tool for tool in REPO_TOOLS + CI_TOOLS}
+_SPECS = {tool.name: tool for tool in REPO_TOOLS + CI_TOOLS + DEPS_TOOLS}
 TOOL_RESULTS = {tool.name: tool.result for tool in PR_TOOLS}
 
 
@@ -453,6 +453,8 @@ def valid_result(name: str, arguments: dict, data: dict) -> bool:
             return False
     elif name not in TOOL_RESULTS or "page" in arguments or "scope" in arguments:
         return False
+    if name in DEPS_NAMES:
+        return deps.valid_result(name, arguments, data)
     if name in CI_NAMES:
         return ci.valid_result(name, arguments, data)
     if name not in TOOL_RESULTS:
@@ -521,6 +523,8 @@ def target_label(target, repository):
     fields = {"repository", "kind", "value"}
     if kind in ("commit", "file", "branch", "tag") or kind == "run" and "sha" in target:
         fields.add("sha")
+    if kind == "range":
+        fields.update(("base", "baseKind", "valueKind", "base_sha", "sha"))
     if kind == "file":
         fields.update(("base", "baseKind"))
     if target.keys() != fields:
@@ -542,6 +546,16 @@ def target_label(target, repository):
         ):
             return "CI 运行 " + value
         if value and _sha(target.get("sha")):
+            if (
+                kind == "range"
+                and _sha(target["base_sha"])
+                and _strings(target, "base")
+                and all(
+                    target[k] in ("tag", "branch", "commit")
+                    for k in ("baseKind", "valueKind")
+                )
+            ):
+                return f"版本区间 {target['base']} → {value}"
             if (
                 kind == "commit"
                 and re.fullmatch("[a-fA-F0-9]{7,40}", value)
@@ -585,6 +599,8 @@ def repository_call(name, raw, target, prompt, previous):
         if not valid:
             raise ValueError(f"查询参数 {key} 无效。")
     mismatch = "工具参数与当前对象或问题不符。请核对编号、版本和路径。"
+    if name in DEPS_NAMES:
+        return deps.bind(name, args, target, prompt, previous)
     if kind == "issue" and not previous and name != "get_issue":
         raise ValueError("请先读取所选 Issue。")
     if kind == "file" and not previous and name != "list_path_commits":
@@ -720,6 +736,7 @@ def _repository_history(repository, question, events, status):
                 raise ValueError("请求对象不符。")
         elif kind == "tool_result" and pending and valid_result(pending, args, payload):
             ci.check_chain(target, results, payload)
+            deps.check_chain(results, payload)
             results.append(payload)
             pending = None
         else:
@@ -742,7 +759,11 @@ def history_results(
         events
         and events[0][0] == "validated"
         and isinstance(events[0][1], dict)
-        and ("target" in events[0][1] or events[0][1].get("ci") is True)
+        and (
+            "target" in events[0][1]
+            or events[0][1].get("ci") is True
+            or events[0][1].get("deps") is True
+        )
     ):
         try:
             return _repository_history(repository, question, events, status)

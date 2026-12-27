@@ -6,9 +6,9 @@ import re
 from collections.abc import Callable
 from time import monotonic
 
-from . import ci
+from . import ci, deps
 from .approval import validate_write
-from .catalog import CI_NAMES, REPO_TOOLS
+from .catalog import CI_NAMES, DEPS_NAMES, REPO_TOOLS
 from .history import History
 from .model_config import ModelConfig, ModelConfigError, resolve_model_config
 from .replies import NO_REPLY, visible_reply
@@ -185,7 +185,11 @@ def _validate_calls(
         raw = function.get("arguments")
         if not isinstance(name, str) or name not in available:
             raise QueryError("请求的工具未注册、在当前模式下不可用或未通过清单核验。")
-        if ci_query and (name in CI_NAMES or name == "get_commit"):
+        if (
+            name in DEPS_NAMES
+            or ci_query
+            and (name in CI_NAMES or name == "get_commit")
+        ):
             if name == "rerun_job" and len(calls) != 1:
                 raise QueryError("请单独确认一个失败作业。")
             bound = target or {
@@ -276,12 +280,14 @@ async def _query(run: Run, question: str, github_token: str | None, review=None)
     except ValueError as error:
         raise QueryError(str(error)) from error
     ci_query = ci.requested(prompt, run.target)
+    deps_query = not ci_query and deps.requested(prompt, run.target)
     run.record(
         "validated",
         {
             "repository": repository,
             **({"target": run.target} if run.target else {"pr_number": number}),
             **({"ci": True} if ci_query else {}),
+            **({"deps": True} if deps_query else {}),
             "mode": "full" if run.full else "readonly",
         },
     )
@@ -302,12 +308,21 @@ async def _query(run: Run, question: str, github_token: str | None, review=None)
             + "\n已核验的附件 "
             + json.dumps(run.target or {"pr_number": number}, ensure_ascii=False)
         )
+    if deps_query:
+        instructions = (
+            deps.INSTRUCTIONS
+            + "\n已核验的附件 "
+            + json.dumps(run.target or {"pr_number": number}, ensure_ascii=False)
+        )
     messages = [
         {"role": "system", "content": instructions},
         {"role": "user", "content": question},
     ]
     async with connect(
-        run.config, github_token, full=run.full, **({"ci": True} if ci_query else {})
+        run.config,
+        github_token,
+        full=run.full and not deps_query,
+        **({"ci": True} if ci_query else {"deps": True} if deps_query else {}),
     ) as (
         client,
         session,
@@ -343,6 +358,40 @@ async def _query(run: Run, question: str, github_token: str | None, review=None)
                 messages[0][
                     "content"
                 ] += " 本次只能读取，重跑还需要有 Actions 写权限的 GitHub 令牌。"
+        elif deps_query:
+            allowed = DEPS_NAMES.copy()
+            if deps.advisory_only(prompt, run.target):
+                allowed = {"check_vulnerabilities"}
+                messages[0][
+                    "content"
+                ] += " 本轮仅核对公开公告，用户未提供精确版本时请省略 version，不能编造版本。"
+            elif not run.target or run.target["kind"] == "repository":
+                allowed.update(("get_pr_overview", "list_pr_files"))
+            tools = [
+                spec.definition()
+                for name, spec in session.tools.items()
+                if name in allowed
+            ]
+            if not (allowed & DEPS_NAMES & session.tools.keys()):
+                raise QueryError("依赖服务未连接，请检查内置工具清单。")
+            if number is not None:
+                # PR 的两个提交由工具解析。这里只收窄模型可见参数，不改变 MCP 清单。
+                for entry in tools:
+                    fn = entry["function"]
+                    if fn["name"] == "diff_lockfile":
+                        schema = fn["parameters"]
+                        del (
+                            schema["properties"]["base_sha"],
+                            schema["properties"]["head_sha"],
+                        )
+                        schema["properties"]["pr_number"] = {
+                            "type": "integer",
+                            "enum": [number],
+                        }
+                        schema["required"].append("pr_number")
+                        fn["description"] = (
+                            "用所选 PR 编号和清单相对路径（例如 package.json）比较依赖。锁文件自动定位。"
+                        )
         elif not run.target and any(not t.read_only for t in session.tools.values()):
             messages[0]["content"] = (
                 "只能使用已提供的工具处理当前仓库中指定的 PR。每项写入须由用户另行审批，"
@@ -355,7 +404,7 @@ async def _query(run: Run, question: str, github_token: str | None, review=None)
         ]
         available = (
             {name: session.tools[name] for name in ready["tools"]}
-            if ci_query
+            if ci_query or deps_query
             else session.tools
         )
         if issues:
@@ -364,11 +413,21 @@ async def _query(run: Run, question: str, github_token: str | None, review=None)
         overview = files = None
         private_contents = set()
         confirmed_writes = []
+        first_diff = deps_query and deps.pr_comparison(prompt, number)
         while True:
+            turn_tools = tools
+            turn_available = available
+            if first_diff and not previous:
+                if "diff_lockfile" not in available:
+                    raise QueryError("依赖比较工具未连接，请检查内置工具清单。")
+                turn_tools = [
+                    t for t in tools if t["function"]["name"] == "diff_lockfile"
+                ]
+                turn_available = {"diff_lockfile": available["diff_lockfile"]}
             request = {
                 **run.config.parameters(),
-                "messages": run.config.fit_messages(messages.copy(), tools),
-                "tools": tools,
+                "messages": run.config.fit_messages(messages.copy(), turn_tools),
+                "tools": turn_tools,
             }
             call = start_call(run.execution)
             # History 在写入前过滤内部推理。工具回合需要的原文仅保留在内存。
@@ -381,7 +440,16 @@ async def _query(run: Run, question: str, github_token: str | None, review=None)
             calls = reply.get("tool_calls", [])
             if calls == []:
                 run.record("model_reply", reply)
-                if run.remaining == (ci.LIMIT if ci_query else TOOL_LIMIT):
+                if deps_query and not any(
+                    "dependencies" in p or "changes" in p or "advisories" in p
+                    for p in previous
+                ):
+                    raise QueryError(
+                        "模型未取得依赖证据。请明确清单路径、提交或包名和版本。"
+                    )
+                if run.remaining == (
+                    ci.LIMIT if ci_query or deps_query else TOOL_LIMIT
+                ):
                     if ci_query:
                         raise QueryError("模型未查询 CI，请指定运行或工作流后重查。")
                     raise QueryError(
@@ -404,6 +472,8 @@ async def _query(run: Run, question: str, github_token: str | None, review=None)
                     summary = "本次未提交重跑请求。" + (
                         "\n" + summary if summary else ""
                     )
+                if deps_query:
+                    return deps.summary(summary, previous)
                 return _ground_summary(question, summary, overview, files)
             # 参数是嵌套 JSON 字符串。整批校验通过前，不能把原文写入事件。
             missing = set()
@@ -413,12 +483,12 @@ async def _query(run: Run, question: str, github_token: str | None, review=None)
                     run.remaining,
                     number,
                     repository,
-                    available,
+                    turn_available,
                     missing if review else None,
                     run.target,
                     prompt,
                     previous,
-                    ci_query,
+                    ci_query or deps_query,
                 )
             except QueryError:
                 run.record("model_reply", {"error": "invalid_tool_calls"})
@@ -521,9 +591,12 @@ async def _query(run: Run, question: str, github_token: str | None, review=None)
                     result = await call_tool(
                         session, name, arguments, before_call=before_call
                     )
-                    if ci_query:
+                    if ci_query or deps_query:
                         try:
-                            ci.check_chain(run.target or {}, previous, result)
+                            if deps_query:
+                                deps.check_chain(previous, result)
+                            else:
+                                ci.check_chain(run.target or {}, previous, result)
                         except ValueError as err:
                             raise QueryError(str(err)) from err
                     run.record("tool_result", result)
@@ -574,6 +647,7 @@ async def run_query(
     # 在请求模型前绑定仓库，仓库名不由模型提供。
     repository = validate_repository(repository)
     ci_query = ci.requested(question, target)
+    deps_query = not ci_query and deps.requested(question, target)
     if target is not None:
         question = target_label(target, repository) + " · " + question.strip()
         if not ci.selected_run(target) or parent_id:
@@ -593,7 +667,7 @@ async def run_query(
         approve_write=approve_write,
     )
     run.target = target
-    if ci_query:
+    if ci_query or deps_query:
         run.limit += ci.EXTRA_SECONDS
         run.remaining = ci.LIMIT
     worker = asyncio.create_task(_query(run, question, github_token, review))

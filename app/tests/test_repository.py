@@ -422,7 +422,7 @@ def test_manifest_modes_and_unavailable_targets(github, full):
             for entry in session.modules[0]["tools"]:
                 assert entry["inputSchema"] == session.tools[entry["name"]].schema()
                 assert entry["result"] == session.tools[entry["name"]].result
-                assert entry["idempotent"] and entry["version"] == "0.2.1"
+                assert entry["idempotent"] and entry["version"] == "0.2.2"
                 assert entry["errorCodes"] and entry["retry"]
 
     asyncio.run(run())
