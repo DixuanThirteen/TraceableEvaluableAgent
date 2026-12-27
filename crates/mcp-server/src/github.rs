@@ -1,6 +1,7 @@
 // 桌面 PR 选择框和 MCP 工具共用公开仓库校验、HTTP 客户端和错误处理。
 pub mod ci;
 mod commits;
+pub mod deps;
 mod details;
 mod work_items;
 pub use commits::{CommitQuery, HistoryQuery};
@@ -287,11 +288,15 @@ impl GitHub {
     }
 
     async fn read(&self, path: &str) -> Result<Response, String> {
+        self.read_as(path, "application/vnd.github+json").await
+    }
+
+    async fn read_as(&self, path: &str, accept: &str) -> Result<Response, String> {
         let url = format!("{}/{path}", self.api);
         let response = self
             .client
             .get(url)
-            .header(header::ACCEPT, "application/vnd.github+json")
+            .header(header::ACCEPT, accept)
             .send()
             .await
             .map_err(|error| {

@@ -1,4 +1,5 @@
 mod actions;
+mod dependencies;
 use std::sync::{Arc, Mutex};
 
 use rmcp::{
@@ -133,6 +134,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         GitHub::new()?
     };
+    if std::env::args().nth(1).as_deref() == Some("--deps") {
+        dependencies::Dependencies { github }
+            .serve((input, stdout()))
+            .await?
+            .waiting()
+            .await?;
+        return Ok(());
+    }
     if ci {
         let approval = if std::env::args().any(|a| a == "--approval-stdin") {
             let mut line = String::new();

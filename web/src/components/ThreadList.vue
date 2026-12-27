@@ -145,7 +145,7 @@ async function change(operation: Operation, value: boolean | string) {
       <select v-model="repository" aria-label="按仓库筛选"><option value="">全部仓库</option>
         <option v-for="name in repos" :key="name">{{ name }}</option></select>
       <select v-model="module" aria-label="按模块筛选"><option value="">全部模块</option>
-        <option value="chat">普通问答</option><option value="repo">代码仓库</option><option value="ci">CI/CD</option></select>
+        <option value="chat">普通问答</option><option value="repo">代码仓库</option><option value="ci">CI/CD</option><option value="deps">依赖与漏洞</option></select>
       <select v-model="status" aria-label="按状态筛选"><option value="">全部状态</option>
         <option v-for="(label, key) in statusLabel" :key="key" :value="key">{{ label }}</option></select>
     </div>

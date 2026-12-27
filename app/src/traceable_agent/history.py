@@ -444,7 +444,9 @@ class History:
             and steps[0]["kind"] == "validated"
             and isinstance(steps[0]["payload"], dict)
             and (
-                "target" in steps[0]["payload"] or steps[0]["payload"].get("ci") is True
+                "target" in steps[0]["payload"]
+                or steps[0]["payload"].get("ci") is True
+                or steps[0]["payload"].get("deps") is True
             )
         ):
             target = steps[0]["payload"].get("target")

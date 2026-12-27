@@ -127,6 +127,21 @@ it('retains typed endpoints through a draft switch and sends names without cache
   expect(targetLabel({ kind: 'file', repository: 'a/b', value: 'a', base: 'main' })).toContain('a @ main')
 })
 
+it('queries dependency changes with both typed revisions and no stale SHA', async () => {
+  const chat = await opened()
+  const target = { repository: 'Demo/Code', kind: 'range', base: 'release', baseKind: 'tag',
+    value: 'release', valueKind: 'branch' } as const
+  const snapshot = { ...target, base_sha: 'a'.repeat(40), sha: 'b'.repeat(40) }
+  invoke.mockResolvedValueOnce(snapshot).mockResolvedValueOnce([row])
+  await chat.bind(target)
+  chat.draft = '比较 web/package.json 依赖变化'
+  invoke.mockResolvedValueOnce({ ...turn.task, target: snapshot }).mockResolvedValueOnce([row])
+  await chat.send()
+  expect(invoke.mock.calls[2][0]).toBe('query_pr')
+  expect(invoke.mock.calls[2][1].target).toStrictEqual(target)
+  expect(chat.turns[1].task!.target).toEqual(snapshot)
+})
+
 it('creates a new task immediately and preserves a separate unsent question', async () => {
   const chat = await opened()
   chat.draft = '还没写完'

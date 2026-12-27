@@ -8,7 +8,8 @@ function lines(data: unknown, format: (item: Row) => string) {
 }
 
 export function repositoryItem(p: Row, step: number) {
-  if (typeof p.source_url !== 'string' || !p.source_url.startsWith('https://github.com/' + p.repository + '/') ||
+  if (typeof p.source_url !== 'string' || (!p.source_url.startsWith('https://github.com/' + p.repository + '/') &&
+      !(p.source_url === 'https://api.osv.dev/v1/query' && Array.isArray(p.advisories))) ||
       typeof p.incomplete !== 'boolean' || !row(p.meta)) return
   const meta = p.meta
   const state = (value: unknown) => value === 'open' ? '开放' : value === 'merged' ? '已合并' : '关闭'
@@ -18,6 +19,29 @@ export function repositoryItem(p: Row, step: number) {
   function item(label: string, ...body: unknown[]) {
     const text = [...body, '', p.source_url, '第 ' + meta.page + ' 页 · ' + meta.fetched_at].filter(v => v != null).join('\n')
     return { step, label, text, incomplete: !!p.incomplete }
+  }
+  const list = (value: unknown, separator = '、') => Array.isArray(value) ? value.join(separator) : ''
+  const chains = (r: Row) => Array.isArray(r.chains) ? r.chains.map(c => list(c, ' → ')).join('\n') : ''
+  const version = (r: unknown) => row(r) ? String(r.version || '版本未知') + (list(r.declared) ? '（' + list(r.declared) + '）' : '') : '无'
+  if (Array.isArray(p.dependencies)) return item('依赖与引入链 · ' + p.manifest_path,
+    lines(p.dependencies, r => [r.name + ' · ' + version(r) + ' · ' + (r.direct ? '直接' : '间接'), chains(r)].join('\n')) || '本页没有匹配的依赖',
+    Array.isArray(p.sources) ? p.sources.slice(1).join('\n') : '')
+  if (Array.isArray(p.changes) && row(p.sources)) {
+    const labels: Record<string, string> = { added: '新增', removed: '移除', upgraded: '升级', downgraded: '降级', changed: '变更' }
+    return item('依赖变化 · ' + p.manifest_path,
+      lines(p.changes, r => [labels[String(r.kind)] + ' · ' + r.name + ' · ' + version(r.before) + ' → ' + version(r.after),
+        '影响模块 · ' + list(r.affected_modules)].join('\n')) ||
+        (p.status === 'unchanged' ? '依赖无变化' : p.status === 'unknown' ? '锁定信息不全，变化未知' : '本页无记录'),
+      list(p.sources.base, '\n'), list(p.sources.head, '\n'))
+  }
+  if (Array.isArray(p.advisories)) {
+    const state = p.status === 'matched' ? '命中公告' : p.status === 'not_found' ? '未检出公告，不能证明安全' :
+      p.reason === 'version_unknown' ? '版本未知，未查询' : '公告数据不完整或不可用，结果未知'
+    return item('OSV · ' + p.package_name + '@' + (p.version || '?'), state,
+      lines(p.advisories, a => [a.id, lines(a.ranges, r => lines(r.events, e =>
+        [e.introduced && '引入 ' + e.introduced, e.fixed && '修复 ' + e.fixed, e.last_affected && '最后受影响 ' + e.last_affected,
+          e.limit && '上界 ' + e.limit].filter(Boolean).join(' '))),
+        list(a.versions) && '涉及版本 · ' + list(a.versions), '修复版本 · ' + (list(a.fixed_versions) || '公告未提供'), a.source_url].filter(Boolean).join('\n')))
   }
   const states: Record<string, string> = {
     failure: '失败', success: '成功', skipped: '跳过', cancelled: '取消', queued: '排队中',

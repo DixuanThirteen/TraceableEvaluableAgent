@@ -4,9 +4,11 @@
 
 TraceableEvaluableAgent 是一款面向公开 GitHub 仓库的 AI 助手，提供 Windows 桌面端和命令行。你可以用它了解一次拉取请求（Pull Request，简称 PR）改了什么，也可以复查模型查了哪些数据、用了多长时间，以及回答是否与查询结果一致。
 
-**[下载 v0.2.1 Windows x64 安装包](https://github.com/DixuanThirteen/TraceableEvaluableAgent/releases/download/v0.2.1/TraceableEvaluableAgent_0.2.1_x64-setup.exe)** · [发布说明](https://github.com/DixuanThirteen/TraceableEvaluableAgent/releases/tag/v0.2.1) · [SHA-256 校验文件](https://github.com/DixuanThirteen/TraceableEvaluableAgent/releases/download/v0.2.1/SHA256SUMS.txt) · [使用指南](docs/使用指南.md) · [代码仓库服务验收](docs/development/代码仓库服务验收.md)
+**[下载 v0.2.2 Windows x64 安装包](https://github.com/DixuanThirteen/TraceableEvaluableAgent/releases/download/v0.2.2/TraceableEvaluableAgent_0.2.2_x64-setup.exe)** · [发布说明与 SHA-256](https://github.com/DixuanThirteen/TraceableEvaluableAgent/releases/tag/v0.2.2) · [使用指南](docs/使用指南.md)
 
-**v0.2.1 正式版**内置 7 个只读仓库工具和 4 个 GitHub Actions 工具。在桌面端点击 **＋**，绑定公开仓库或选定对象后直接提问。模型可自动查询 PR、搜索工作项、读取 Issue、查看提交和路径历史。[查看桌面提问示例](docs/使用指南.md#在桌面端使用七个仓库工具)。命令行可按 PR 或 CI 运行 ID 提问。
+**v0.2.2 正式版**新增 3 个[依赖与漏洞查询工具](docs/使用指南.md#查询依赖变化与漏洞公告)。你可以追溯某个包由谁引入，比较 PR 或两个版本间的依赖变化，再按确切版本核对 OSV 漏洞公告。
+
+在桌面端点击 **＋**，绑定公开仓库或选定对象后直接提问。模型可自动查询 PR、搜索工作项、读取 Issue、查看提交和路径历史。[查看桌面提问示例](docs/使用指南.md#在桌面端使用七个仓库工具)。命令行可按 PR 或 CI 运行 ID 提问。
 
 ## 一次 PR 查询
 

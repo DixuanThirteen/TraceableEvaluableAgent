@@ -20,7 +20,7 @@ def _send(**message):
 
 
 async def _query(history, request, started, stream, config):
-    from . import ci
+    from . import ci, deps
     from .agent import TOOL_LIMIT, run_query, time_limit
 
     loop = asyncio.get_running_loop()
@@ -28,7 +28,10 @@ async def _query(history, request, started, stream, config):
     task_id = None
     interactive = request.get("interactive") is True
     ci_query = ci.requested(request.get("question") or "", request.get("target"))
-    remaining = limit = ci.LIMIT if ci_query else TOOL_LIMIT
+    extended = ci_query or deps.requested(
+        request.get("question") or "", request.get("target")
+    )
+    remaining = limit = ci.LIMIT if extended else TOOL_LIMIT
     step = 0
     tool = None
     ticket = None
@@ -128,7 +131,7 @@ async def _query(history, request, started, stream, config):
                 remaining -= 1
             seconds = (
                 time_limit(config)
-                + (ci.EXTRA_SECONDS if ci_query else 0)
+                + (ci.EXTRA_SECONDS if extended else 0)
                 - (monotonic() - started)
             )
             extra["budget"] = {

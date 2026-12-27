@@ -272,8 +272,9 @@ export function evidenceFor(task: Task): QueryEvidence {
     if (event.kind === 'validated') validated = true
     if (event.kind !== 'tool_result') continue
     const payload = event.payload
-    if (!task.target && pr !== null && task.events[0]?.payload?.ci === true &&
-        (payload?.runs || payload?.jobs || payload?.log || payload?.commit)) {
+    if (!task.target && pr !== null && (
+        (task.events[0]?.payload?.ci === true && (payload?.runs || payload?.jobs || payload?.log || payload?.commit)) ||
+        (task.events[0]?.payload?.deps === true && (payload?.dependencies || payload?.changes || payload?.advisories)))) {
       const item = validated && !task.invalidEvidence && sameRepository(payload?.repository, task.repository) &&
         repositoryItem(payload, step)
       if (!item) result.invalid = true

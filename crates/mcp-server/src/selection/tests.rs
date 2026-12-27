@@ -112,7 +112,7 @@ async fn pins_both_ends_and_file_revision() {
     choice.base = Some("main".into());
     choice.base_kind = Some(Revision::Branch);
     choice.value_kind = Some(Revision::Tag);
-    let range = git.resolve_selection(choice).await.unwrap();
+    let range = git.query_selection(choice, "Demo/App").await.unwrap();
     assert_eq!(range["base_sha"], ID);
     assert_eq!(range["sha"], OTHER);
     let git = public(vec![

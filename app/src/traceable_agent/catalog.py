@@ -82,7 +82,13 @@ class Tool:
             "result": self.result,
             "version": version,
         }
-        if self in REPO_TOOLS:
+        if self in DEPS_TOOLS:
+            entry["permission"] = (
+                "公开包名与版本查询 OSV"
+                if self.name == "check_vulnerabilities"
+                else "公开仓库 Contents 读取"
+            )
+        if self in REPO_TOOLS + DEPS_TOOLS:
             entry.update(
                 idempotent=True,
                 errorCodes=[-32602, 401, 403, 404, 409, 422, 429, "5xx"],
@@ -304,6 +310,65 @@ CI_TOOLS = (
         },
     ),
 )
+DEPS_SAMPLE = {
+    "repository": "DixuanThirteen/TraceableEvaluableAgent",
+    "manifest_path": "web/package.json",
+}
+DEPS_TOOLS = (
+    Tool(
+        "inspect_dependencies",
+        "依赖与引入链",
+        "按 sha 和 manifest_path 查直接依赖。指定 package_name 追溯各版本及间接路径，每页 20 条。",
+        "谁引入了 vite？",
+        "dependencies",
+        fields={
+            **REPOSITORY,
+            "sha": {"type": "string", "minLength": 7, "maxLength": 40},
+            "manifest_path": PATH,
+            "package_name": {"type": "string", "default": "", "maxLength": 214},
+            "page": page(),
+        },
+        sample={**DEPS_SAMPLE, "sha": "5188d8a", "package_name": "vite"},
+    ),
+    Tool(
+        "diff_lockfile",
+        "依赖变化",
+        "按 manifest_path 比较 base_sha、head_sha 或单独指定 pr_number，列出依赖变化和影响模块，每页 20 条。",
+        "哪些依赖升级或降级了？",
+        "changes",
+        fields={
+            **REPOSITORY,
+            "manifest_path": PATH,
+            **{
+                k: {"type": "string", "default": "", "maxLength": 40}
+                for k in ("base_sha", "head_sha")
+            },
+            "pr_number": {**PR_FIELDS["pr_number"], "default": 0, "minimum": 0},
+            "page": page(),
+        },
+        sample={**DEPS_SAMPLE, "base_sha": "ee6dfa2", "head_sha": "5188d8a"},
+    ),
+    Tool(
+        "check_vulnerabilities",
+        "依赖漏洞公告",
+        "按 ecosystem（npm、PyPI、crates.io）、package_name 和锁定 version 核对 OSV 公告、范围和修复版本。版本不明留空。",
+        "核对指定版本的已知公告。",
+        "advisories",
+        fields={
+            **REPOSITORY,
+            "ecosystem": {"type": "string", "minLength": 1, "maxLength": 16},
+            "package_name": {"type": "string", "minLength": 1, "maxLength": 214},
+            "version": {"type": "string", "maxLength": 128, "default": ""},
+        },
+        sample={
+            "repository": DEPS_SAMPLE["repository"],
+            "ecosystem": "npm",
+            "package_name": "vite",
+            "version": "8.3.6",
+        },
+    ),
+)
+DEPS_NAMES = {t.name for t in DEPS_TOOLS}
 CI_NAMES = {t.name for t in CI_TOOLS}
 
 
