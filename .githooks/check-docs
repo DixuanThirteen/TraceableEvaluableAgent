@@ -1,6 +1,6 @@
 #!/bin/sh
 set -eu
-if ! git diff --quiet --no-renames --diff-filter=D "$@" -- ':(icase)README.md'
+if ! git diff --quiet --no-renames --diff-filter=D "$@" -- ':(top,icase,glob)**/README.md'
 then
     echo '请保留仓库中的 README.md。' >&2
     exit 1
