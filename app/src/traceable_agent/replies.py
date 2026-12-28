@@ -2,11 +2,11 @@
 
 import re
 
-from .catalog import CI_TOOLS, DEPS_TOOLS, RELEASE_TOOLS, REPO_TOOLS
+from .catalog import CI_TOOLS, DEPS_TOOLS, DOCS_TOOLS, RELEASE_TOOLS, REPO_TOOLS
 
 _READ_TOOLS = {
     tool.name
-    for tool in REPO_TOOLS + CI_TOOLS + DEPS_TOOLS + RELEASE_TOOLS
+    for tool in REPO_TOOLS + CI_TOOLS + DEPS_TOOLS + RELEASE_TOOLS + DOCS_TOOLS
     if tool.read_only
 }
 

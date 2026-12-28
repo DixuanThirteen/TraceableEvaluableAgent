@@ -23,6 +23,15 @@ export function repositoryItem(p: Row, step: number) {
   const list = (value: unknown, separator = '、') => Array.isArray(value) ? value.join(separator) : ''
   const chains = (r: Row) => Array.isArray(r.chains) ? r.chains.map(c => list(c, ' → ')).join('\n') : ''
   const version = (r: unknown) => row(r) ? String(r.version || '版本未知') + (list(r.declared) ? '（' + list(r.declared) + '）' : '') : '无'
+  if (Array.isArray(p.matches) && Array.isArray(p.scanned)) {
+    return item(p.scope === 'docs' ? '文档检索' : '代码检索', p.sha,
+      lines(p.matches, m => [m.section, m.path + ' · L' + m.start_line + '–L' + m.end_line, m.text, m.source_url].filter(Boolean).join('\n')) || '本页未命中',
+      '本页扫描 ' + p.scanned.length + ' 个文件，候选 ' + p.eligible + ' 个' + (p.tree_truncated ? ' · 仓库树已截断' : ''),
+      lines(p.scanned, r => r.path + ' · ' + r.lines + ' 行'),
+      p.excluded ? '跳过 ' + p.excluded + ' 个，部分原因如下' : '', lines(p.skipped, r => r.path + ' · ' + r.reason))
+  }
+  if (Array.isArray(p.lines) && typeof p.path === 'string' && typeof p.sha === 'string')
+    return item('文件原文 · ' + p.path, p.sha, lines(p.lines, r => r.number + '  ' + r.text))
   if (Array.isArray(p.releases)) return item('发布版本',
     lines(p.releases, r => [r.tag, r.name, r.draft ? '远端草稿' : r.prerelease ? '预发布' : '正式发布',
       r.first ? '首次发布' : '', r.published_at, r.sha, r.source_url].filter(Boolean).join(' · ')) ||

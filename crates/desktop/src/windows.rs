@@ -41,6 +41,19 @@ pub fn supervise(child: &Child) -> Result<OwnedHandle, String> {
     }
 }
 
+pub fn reminder_notice() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONINFORMATION, MessageBoxW};
+    // SAFETY: 两个字符串均为静态、以 NUL 结尾的 UTF-16 字符串。
+    unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            windows_sys::w!("已批准的提醒会在退出后继续执行。可在通知中心关闭后台提醒。"),
+            windows_sys::w!("后台提醒"),
+            MB_ICONINFORMATION,
+        );
+    }
+}
+
 pub fn open(url: &str) -> Result<(), String> {
     let file: Vec<_> = url.encode_utf16().chain([0]).collect();
     // SAFETY: 调用方只传入固定 GitHub 地址或已验证的 PR 链接。以 NUL 结尾的 UTF-16 缓冲区

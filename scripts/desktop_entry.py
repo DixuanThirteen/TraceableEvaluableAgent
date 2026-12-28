@@ -10,6 +10,10 @@ def main():
     sys.stdout.reconfigure(encoding="utf-8")
     if len(sys.argv) == 1:
         from traceable_agent.desktop import main as run
+    elif sys.argv[1] == "notify":
+        from traceable_agent.notify_server import main as run
+    elif sys.argv[1] == "reminders":
+        from traceable_agent.notifications import worker as run
     elif sys.argv[1:] == ["chat"]:
         from traceable_agent.llm_chat import main as run
     else:

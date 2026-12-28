@@ -5,6 +5,7 @@ import { GitPullRequest, PanelLeft, Plus, Settings, X } from '@lucide/vue'
 import { effectiveTheme } from './appearance'
 import ChatView from './components/ChatView.vue'
 import ModelSettingsDialog from './components/ModelSettingsDialog.vue'
+import NotificationCenter from './components/NotificationCenter.vue'
 import ToolCatalog from './components/ToolCatalog.vue'
 import WriteApproval from './components/WriteApproval.vue'
 import ThreadList from './components/ThreadList.vue'
@@ -163,6 +164,7 @@ function taskShortcut(event: KeyboardEvent) {
           aria-label="切换侧栏" aria-controls="sidebar" :aria-expanded="!collapsed" @click="toggleSidebar"><PanelLeft :size="17" /></button>
         <div v-if="!nativeToggle" class="divider"></div>
         <h1>{{ visibleTitle }}</h1>
+        <NotificationCenter :busy="chats.busy" />
         <ToolCatalog v-model:full="chats.full" :busy="chats.busy" />
       </header>
       <ChatView v-if="viewing" :chat="historyView" read-only :default-thinking="models.defaultThinking"

@@ -36,7 +36,7 @@ LISTING = {
     "first_release": True,
     "missing": [],
     "incomplete": False,
-    "meta": {"page": 1, "next_page": None, "version": "0.2.3", "fetched_at": DATE},
+    "meta": {"page": 1, "next_page": None, "version": "0.2.4", "fetched_at": DATE},
 }
 
 

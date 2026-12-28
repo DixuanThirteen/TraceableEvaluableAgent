@@ -196,6 +196,15 @@ async fn pr_file_diff(
 }
 
 #[tauri::command]
+async fn notifications(agent: State<'_, Agent>, mut request: Value) -> Result<Value, String> {
+    if !request.is_object() {
+        return Err("通知参数无效。".into());
+    }
+    request["action"] = json!("notifications");
+    agent.read(request).await
+}
+
+#[tauri::command]
 async fn tool_catalog(agent: State<'_, Agent>, full: bool) -> Result<Value, String> {
     agent
         .read(json!({"action":"tool_catalog", "full": full}))
@@ -289,10 +298,23 @@ fn main() {
                 }
             };
             app.manage(Models::new(agent.data_dir(), environment));
+            let _ = agent.start_reminders();
             app.manage(agent);
             Ok(())
         })
         .on_window_event(|window, event| {
+            #[cfg(windows)]
+            if matches!(event, WindowEvent::CloseRequested { .. }) {
+                let lock = window
+                    .state::<Agent>()
+                    .data_dir()
+                    .join("history.sqlite3.reminders.lock");
+                if let Ok(file) = std::fs::File::open(lock)
+                    && matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock))
+                {
+                    windows::reminder_notice();
+                }
+            }
             if matches!(
                 event,
                 WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed
@@ -331,6 +353,7 @@ fn main() {
             decide_query,
             local_data::save_changelog,
             pr_file_diff,
+            notifications,
             tool_catalog,
             query_history,
             query_detail,

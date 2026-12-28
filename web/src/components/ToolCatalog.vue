@@ -44,6 +44,8 @@ async function open(mode = full.value) {
 
 function close() {
   history.value = false
+  // 关闭时立即归还焦点，延迟的 close 事件可能打断用户在聊天区的新操作。
+  dialog.value?.close()
   trigger.value?.focus()
 }
 </script>
@@ -52,13 +54,13 @@ function close() {
   <button ref="trigger" class="secondary trailing catalog-button" title="内置工具与查询记录" aria-label="内置工具与查询记录" aria-haspopup="dialog" @click="open()">
     <Wrench :size="15" /><span>内置工具</span>
   </button>
-  <dialog ref="catalog" aria-label="内置工具" @close="close">
+  <dialog ref="catalog" aria-label="内置工具" @cancel.prevent="close">
     <header>
       <div class="switcher" role="group" aria-label="内置工具和记录">
         <button :aria-pressed="!history" @click="history = false"><Wrench :size="15" />工具清单</button>
         <button :aria-pressed="history" @click="history = true"><History :size="15" />查询记录</button>
       </div>
-      <button class="icon-button trailing" aria-label="关闭" @click="dialog?.close()"><X :size="18" /></button>
+      <button class="icon-button trailing" aria-label="关闭" @click="close"><X :size="18" /></button>
     </header>
     <QueryHistory v-if="history" />
     <template v-else>
@@ -69,7 +71,7 @@ function close() {
         </div>
         <button class="secondary trailing" :disabled="loading" @click="open()">重新连接</button>
       </div>
-      <p>{{ full ? '每项写入都需要你单独批准。' : '仅允许读取，写入工具不会启用。' }}仓库查询最多调用 2 次，依赖查询、版本发布和 CI 排查各最多 8 次，包含重跑后的状态查询。</p>
+      <p>{{ full ? '每项写入都需要你单独批准。' : '仅允许读取，写入工具不会启用。' }}仓库查询最多调用 2 次，文档、通知、依赖、发布和 CI 排查各最多 8 次，包含重跑后的状态查询。</p>
       <p v-if="loading" class="pending" role="status"><LoaderCircle class="spin" :size="16" />正在核对本机 MCP 服务…</p>
       <p v-else-if="error" class="error-text" role="alert">无法读取本机清单。请重新连接或检查 Agent 安装文件。</p>
       <div v-else class="catalog-list" tabindex="0" role="region" aria-label="本机工具清单">

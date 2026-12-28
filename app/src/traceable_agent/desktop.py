@@ -8,6 +8,7 @@ from contextlib import suppress
 from threading import Thread
 from time import monotonic, time
 
+from .catalog import QueryError
 from .history import DEFAULT_DATABASE, History
 from .model_config import ModelConfigError, resolve_model_config
 from .storage import StorageError
@@ -20,7 +21,7 @@ def _send(**message):
 
 
 async def _query(history, request, started, stream, config):
-    from . import ci, deps, release
+    from . import ci, deps, knowledge, notifications, release
     from .agent import TOOL_LIMIT, run_query, time_limit
 
     loop = asyncio.get_running_loop()
@@ -33,6 +34,11 @@ async def _query(history, request, started, stream, config):
     )
     extended = extended or release.requested(
         request.get("question") or "", request.get("target")
+    )
+    extended = (
+        extended
+        or knowledge.requested(request.get("question"), request.get("target"))
+        or notifications.requested(request.get("question"))
     )
     remaining = limit = ci.LIMIT if extended else TOOL_LIMIT
     step = 0
@@ -178,6 +184,10 @@ def _dispatch(history, request, started, stream):
     if not isinstance(request, dict):
         raise TypeError
     action = request.get("action")
+    if action == "notifications":
+        from . import notifications
+
+        return notifications.settings(history.path, request)
     if action == "local_data":
         return history.manage_data(request)
     if action == "tool_catalog":
@@ -233,7 +243,7 @@ def main(database=DEFAULT_DATABASE):
         else:
             with History(database) as history:
                 data = _dispatch(history, request, started, stream)
-    except (ModelConfigError, ThreadError, StorageError) as error:
+    except (ModelConfigError, ThreadError, StorageError, QueryError) as error:
         _send(type="error", message=str(error))
     except (TypeError, ValueError, KeyError, OverflowError):
         _send(type="error", message="请求无效，请检查仓库名（owner/repo）和任务参数。")

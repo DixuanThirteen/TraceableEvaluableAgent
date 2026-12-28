@@ -156,6 +156,8 @@ def _display(task: dict):
                     ):
                         for row in payload.get(key, []):
                             _line(json.dumps(row, ensure_ascii=False))
+            if "matches" in payload or "lines" in payload and "path" in payload:
+                _line(json.dumps(payload, ensure_ascii=False))
             if any(k in payload for k in ("dependencies", "changes", "advisories")):
                 _line(payload["source_url"])
                 _line(payload["meta"]["fetched_at"])
@@ -274,7 +276,7 @@ def main() -> int:
                 )
                 return 0 if succeeded else 1
             else:
-                from . import deps, release
+                from . import deps, knowledge, release
                 from .agent import run_query
                 from .ci import requested
 
@@ -307,12 +309,21 @@ def main() -> int:
                             if requested(args.question, target)
                             or deps.requested(args.question, target)
                             or release.requested(args.question, target)
+                            or knowledge.requested(args.question, target)
                             else None
                         ),
                         approve_write=_approve_write,
                         review=_review if args.confirm_tools else None,
                     )
                 )
+                if task["status"] == "succeeded" and any(
+                    e["kind"] == "evidence"
+                    and e["payload"].get("delivery") == "pending"
+                    for e in task["events"]
+                ):
+                    from . import notifications
+
+                    notifications.launch(history.path)
                 _display(task)
                 return 0 if task["status"] == "succeeded" else 1
     except KeyboardInterrupt:

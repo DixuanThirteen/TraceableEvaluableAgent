@@ -6,12 +6,16 @@ from collections import Counter
 from datetime import datetime
 from urllib.parse import quote
 
-from . import ci, deps, release
+from . import ci, deps, knowledge, notifications, release
 from .catalog import (
     CI_NAMES,
     CI_TOOLS,
     DEPS_NAMES,
     DEPS_TOOLS,
+    DOCS_NAMES,
+    DOCS_TOOLS,
+    NOTIFY_NAMES,
+    NOTIFY_TOOLS,
     PR_TOOLS,
     RELEASE_NAMES,
     RELEASE_TOOLS,
@@ -20,7 +24,13 @@ from .catalog import (
 
 MAX_PR_NUMBER = 2_147_483_647
 _SPECS = {
-    tool.name: tool for tool in REPO_TOOLS + CI_TOOLS + DEPS_TOOLS + RELEASE_TOOLS
+    tool.name: tool
+    for tool in REPO_TOOLS
+    + CI_TOOLS
+    + DEPS_TOOLS
+    + RELEASE_TOOLS
+    + DOCS_TOOLS
+    + NOTIFY_TOOLS
 }
 TOOL_RESULTS = {tool.name: tool.result for tool in PR_TOOLS}
 
@@ -464,6 +474,8 @@ def valid_result(name: str, arguments: dict, data: dict) -> bool:
             return False
     elif name not in TOOL_RESULTS or "page" in arguments or "scope" in arguments:
         return False
+    if name in DOCS_NAMES:
+        return knowledge.valid_result(name, arguments, data)
     if name in DEPS_NAMES:
         return deps.valid_result(name, arguments, data)
     if name in RELEASE_NAMES:
@@ -612,6 +624,10 @@ def repository_call(name, raw, target, prompt, previous):
         if not valid:
             raise ValueError(f"查询参数 {key} 无效。")
     mismatch = "工具参数与当前对象或问题不符。请核对编号、版本和路径。"
+    if name in DOCS_NAMES:
+        return knowledge.bind(name, args, target, prompt, previous)
+    if name in NOTIFY_NAMES:
+        return notifications.bind(name, args, target, prompt)
     if name in DEPS_NAMES:
         return deps.bind(name, args, target, prompt, previous)
     if name in RELEASE_NAMES:
@@ -756,7 +772,7 @@ def _repository_history(repository, question, events, status):
             pending = None
         else:
             raise ValueError("仓库证据与请求不符。")
-    if (pending or not results) and status == "succeeded":
+    if (pending or not results and not first.get("notify")) and status == "succeeded":
         raise ValueError("查询缺少结果。")
     return results
 
