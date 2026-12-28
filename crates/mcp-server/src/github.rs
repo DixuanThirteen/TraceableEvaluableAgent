@@ -3,6 +3,7 @@ pub mod ci;
 mod commits;
 pub mod deps;
 mod details;
+pub mod docs;
 pub mod release;
 mod work_items;
 pub use commits::{CommitQuery, HistoryQuery};

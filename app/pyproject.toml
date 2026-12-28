@@ -1,6 +1,6 @@
 [project]
 name = "traceable-agent"
-version = "0.2.3"
+version = "0.2.4"
 description = "Query public GitHub PRs through MCP and inspect local execution history"
 authors = [
     { name = "dixuan", email = "dixuan_li@qq.com" }
@@ -9,6 +9,7 @@ requires-python = ">=3.14"
 dependencies = [
     "mcp>=1.12,<2",
     "openai>=3.49.0",
+    "tzdata>=2026.6",
 ]
 
 [project.scripts]
@@ -29,5 +30,4 @@ dev = [
 ]
 packaging = [
     "pyinstaller>=6.17,<7",
-    "tzdata>=2026.6",
 ]

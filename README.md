@@ -4,7 +4,9 @@
 
 TraceableEvaluableAgent 是一款面向公开 GitHub 仓库的 AI 助手，提供 Windows 桌面端和命令行。你可以用它了解一次拉取请求（Pull Request，简称 PR）改了什么，也可以复查模型查了哪些数据、用了多长时间，以及回答是否与查询结果一致。
 
-**[下载 v0.2.3 Windows x64 安装包](https://github.com/DixuanThirteen/TraceableEvaluableAgent/releases/download/v0.2.3/TraceableEvaluableAgent_0.2.3_x64-setup.exe)** · [发布说明与 SHA-256](https://github.com/DixuanThirteen/TraceableEvaluableAgent/releases/tag/v0.2.3) · [使用指南](docs/使用指南.md)
+**[下载 v0.2.4 Windows x64 安装包](https://github.com/DixuanThirteen/TraceableEvaluableAgent/releases/download/v0.2.4/TraceableEvaluableAgent_0.2.4_x64-setup.exe)** · [发布说明与 SHA-256](https://github.com/DixuanThirteen/TraceableEvaluableAgent/releases/tag/v0.2.4) · [使用指南](docs/使用指南.md)
+
+**v0.2.4 正式版**新增[仓库上手问答](docs/使用指南.md#仓库上手问答)和[通知与提醒](docs/使用指南.md#通知与提醒)。你可以对照同一次提交的 README、测试脚本和源码，查看带行号的引用。切换至完整模式后，还可以逐项批准发送消息、创建提醒或取消待发提醒。六个服务共提供 24 个工具，默认只读模式开放 19 个。
 
 **v0.2.3 正式版**新增 4 个[发布工具](docs/使用指南.md#查询版本和创建发布)。你可以核对标签和提交，比较两个版本间的变更，生成带来源的 Markdown 发布说明，并在逐次审批后创建 GitHub 远端草稿、预发布或正式发布。
 

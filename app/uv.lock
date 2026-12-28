@@ -924,11 +924,12 @@ wheels = [
 
 [[package]]
 name = "traceable-agent"
-version = "0.2.3"
+version = "0.2.4"
 source = { editable = "." }
 dependencies = [
     { name = "mcp" },
     { name = "openai" },
+    { name = "tzdata" },
 ]
 
 [package.dev-dependencies]
@@ -939,13 +940,13 @@ dev = [
 ]
 packaging = [
     { name = "pyinstaller" },
-    { name = "tzdata" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "mcp", specifier = ">=1.12,<2" },
     { name = "openai", specifier = ">=3.49.0" },
+    { name = "tzdata", specifier = ">=2026.6" },
 ]
 
 [package.metadata.requires-dev]
@@ -954,10 +955,7 @@ dev = [
     { name = "pytest", specifier = ">=9.2.0" },
     { name = "ruff", specifier = ">=0.17.7" },
 ]
-packaging = [
-    { name = "pyinstaller", specifier = ">=6.17,<7" },
-    { name = "tzdata", specifier = ">=2026.6" },
-]
+packaging = [{ name = "pyinstaller", specifier = ">=6.17,<7" }]
 
 [[package]]
 name = "truststore"

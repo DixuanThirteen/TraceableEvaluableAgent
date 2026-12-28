@@ -8,8 +8,8 @@ from dataclasses import dataclass
 from threading import Lock
 from time import monotonic, time
 
-from . import release
-from .catalog import QueryError, Tool
+from . import notifications, release
+from .catalog import NOTIFY_NAMES, QueryError, Tool
 from .ci import job_source
 from .validation import MAX_PR_NUMBER, validate_repository
 
@@ -119,6 +119,7 @@ async def execute_write(
         raise QueryError("操作 ID 已处理，禁止重复提交。")
     run.operations.add(op_id)
 
+    notifying = tool.name in NOTIFY_NAMES
     ci_write = tool.name == "rerun_job"
     publishing = tool.name == "create_release"
     if ci_write or publishing:
@@ -130,7 +131,11 @@ async def execute_write(
             raise QueryError("已达到工具执行上限。")
         if not run.full or registry.tools.get(tool.name) is not tool:
             raise QueryError("工具不可用或运行模式已变化。")
-        if publishing:
+        if notifying:
+            if arguments["repository"] != run.history.repository_for(run.task_id):
+                raise QueryError("通知来源仓库已变更。")
+            notifications.preview(run.history.path, tool, arguments)
+        elif publishing:
             if (
                 arguments.get("repository") != run.history.repository_for(run.task_id)
                 or not run.target
@@ -183,6 +188,8 @@ async def execute_write(
             else f"{repository}#{number}"
         )
     )
+    if notifying:
+        target = arguments["target_id"]
     audit = {
         "id": op.id,
         "name": op.name,
@@ -195,6 +202,13 @@ async def execute_write(
         "content": job["preview"] if ci_write else arguments.get("content"),
         "impact": tool.impact,
     }
+    if notifying:
+        preview = notifications.preview(run.history.path, tool, arguments)
+        audit.update(source_task=arguments["source_task"])
+        if tool.name == "cancel_reminder":
+            audit.update(reminder_id=arguments["reminder_id"])
+        elif tool.name == "create_reminder":
+            audit.update(digest=notifications.digest(arguments))
     if ci_write:
         audit.update(
             run_id=arguments["run_id"],
@@ -241,6 +255,8 @@ async def execute_write(
         or receipt.get("repository", repository).lower() != repository.lower()
         or receipt.get("status")
         not in (("accepted", "failed") if ci_write else ("succeeded", "failed"))
+        or notifying
+        and not notifications.valid_receipt(receipt, audit)
         or publishing
         and not release.valid_receipt(receipt, audit)
         or ci_write
@@ -257,8 +273,16 @@ async def execute_write(
             url=receipt["url"],
             tag_created=receipt["tag_created"],
         )
+    if notifying:
+        result.update(
+            {k: receipt[k] for k in ("message_id", "delivery", "service_receipt")}
+        )
     run.record("evidence", result)
     if receipt["status"] == "failed":
+        if notifying:
+            raise QueryError(
+                "通知未执行或投递失败，请核对重复提交、目标、时间和通知中心。"
+            )
         if publishing:
             raise QueryError(
                 receipt.get("reason") or "创建发布失败，请检查标签和写入权限。"

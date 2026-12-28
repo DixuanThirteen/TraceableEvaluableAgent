@@ -10,6 +10,11 @@ from .approval import execute_write
 from .catalog import QueryError, reconcile
 
 
+def startup_timeout(service):
+    # 通知子进程还需冷启动 Python、加载 MCP SDK。清单复核仍单独限时。
+    return 20 if service.id == "notify" else 5
+
+
 async def discover(session):
     tools = []
     cursor = None
@@ -99,8 +104,10 @@ class Registry:
         )
 
 
-async def _serve(service, expected, conflicts, token, ready, closing, registry):
-    from mcp import ClientSession, StdioServerParameters, stdio_client
+async def _serve(
+    service, expected, conflicts, token, ready, closing, registry, stdio_client
+):
+    from mcp import ClientSession, StdioServerParameters
     from mcp.shared.message import SessionMessage
     from mcp.types import (
         JSONRPCMessage,
@@ -125,7 +132,7 @@ async def _serve(service, expected, conflicts, token, ready, closing, registry):
         async with stdio_client(params) as streams, ClientSession(
             *streams, message_handler=on_message
         ) as session:
-            async with asyncio.timeout(5):
+            async with asyncio.timeout(startup_timeout(service)):
                 # SDK 环境白名单不含应用密钥。启动帧只发给对应的本机服务。
                 for method, fields in (
                     ("local/github", {"token": token} if token else None),
@@ -161,6 +168,9 @@ async def _serve(service, expected, conflicts, token, ready, closing, registry):
 
 @asynccontextmanager
 async def open_registry(services, *, full=False, github_token=None):
+    # SDK 首次导入是同步操作。在启动各服务的连接计时前完成，避免误判所有服务超时。
+    from mcp import stdio_client
+
     registry = Registry()
     closing = asyncio.Event()
     counts = Counter(tool.name for s in services for tool in s.tools)
@@ -175,15 +185,25 @@ async def open_registry(services, *, full=False, github_token=None):
             ready = asyncio.get_running_loop().create_future()
             token = (
                 github_token
-                if service.id in ("repo", "ci", "deps", "release")
+                if service.id in ("repo", "ci", "deps", "release", "docs")
                 else None
             )
             task = asyncio.create_task(
-                _serve(service, expected, conflicts, token, ready, closing, registry)
+                _serve(
+                    service,
+                    expected,
+                    conflicts,
+                    token,
+                    ready,
+                    closing,
+                    registry,
+                    stdio_client,
+                )
             )
             pending.append((service, ready, task))
         if pending:
-            await asyncio.wait([ready for _, ready, _ in pending], timeout=7)
+            limit = max(startup_timeout(s) for s, _, _ in pending) + 2
+            await asyncio.wait([ready for _, ready, _ in pending], timeout=limit)
         for service, ready, task in pending:
             if ready.done():
                 registry.register(service, *ready.result())

@@ -1,8 +1,10 @@
 # 代码仓库 MCP 服务
 
-v0.2.3 开发版提供七个仓库工具、四个 CI 工具、三个[依赖与漏洞查询工具](../../docs/使用指南.md#查询依赖变化与漏洞公告)和四个发布工具。在仓库根目录运行 `cargo build --locked -p traceable-mcp-server` 和 `uv sync --locked --project app`，再运行 `uv run --locked --project app traceable-agent tools` 检查本机清单。完整示例见[使用指南](../../docs/使用指南.md#从-issue-追到变更和评审人)。
+v0.2.4 开发版的 Rust 服务提供七个仓库工具、四个 CI 工具、三个[依赖与漏洞查询工具](../../docs/使用指南.md#查询依赖变化与漏洞公告)、四个发布工具和三个[文档与代码检索工具](../../docs/使用指南.md#仓库上手问答)。通知服务由独立的 Python MCP 进程提供。在仓库根目录运行 `cargo build --locked -p traceable-mcp-server` 和 `uv sync --locked --project app`，再运行 `uv run --locked --project app traceable-agent tools` 检查本机清单。完整示例见[使用指南](../../docs/使用指南.md#从-issue-追到变更和评审人)。
 
-Windows 调试构建的 stdio 入口为 `target/debug/traceable-mcp-server.exe`。标准输出只传 MCP 协议消息。客户端先初始化，再通过 `tools/list` 查看参数定义，通过 `tools/call` 调用。应用内置清单另列出版本、结果字段、幂等性、常见错误与重试建议。默认只读，完整模式额外提供需要单次审批的重跑和创建发布工具。
+Windows 调试构建的 stdio 入口为 `target/debug/traceable-mcp-server.exe`。标准输出只传 MCP 协议消息。客户端先初始化，再通过 `tools/list` 查看参数定义，通过 `tools/call` 调用。应用内置清单另列出版本、结果字段、幂等性、常见错误与重试建议。默认只读。完整模式额外提供需要单次审批的重跑、创建发布、发送消息、创建提醒和取消提醒工具。
+
+使用 `--docs` 启动检索服务。`search_docs` 和 `search_code` 需要 repository、revision、query，可以用 prefix 限定路径，用 page 分页。`read_repo_file` 需要 repository、revision、path、start_line 和 end_line。首次调用可将 revision 设为 HEAD，继续查询时使用首次返回的完整提交 SHA。
 
 ## 参数与证据
 

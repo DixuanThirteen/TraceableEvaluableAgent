@@ -4,11 +4,16 @@ import asyncio
 import json
 import logging
 import os
+import sys
 from contextlib import asynccontextmanager
+from dataclasses import replace
+from pathlib import Path
 
 from .catalog import (
     CI_TOOLS,
     DEPS_TOOLS,
+    DOCS_TOOLS,
+    NOTIFY_TOOLS,
     RELEASE_TOOLS,
     REPO_TOOLS,
     QueryError,
@@ -36,21 +41,49 @@ BUILTINS = (
         RELEASE_TOOLS,
         ("--release",),
     ),
+    Service(
+        "docs", "文档与代码检索", "traceable-docs", SERVER, DOCS_TOOLS, ("--docs",)
+    ),
+    Service(
+        "notify",
+        "通知与提醒",
+        "traceable-notify",
+        Path(sys.executable),
+        NOTIFY_TOOLS,
+        (
+            ("notify",)
+            if getattr(sys, "frozen", False)
+            else ("-I", "-X", "utf8", "-m", "traceable_agent.notify_server")
+        ),
+    ),
     Service("ci", "持续集成与交付", "traceable-ci", SERVER, CI_TOOLS, ("--ci",)),
 )
 
 
 @asynccontextmanager
 async def tool_session(
-    github_token: str | None = None, *, full=False, ci=False, deps=False, release=False
+    github_token: str | None = None,
+    *,
+    full=False,
+    ci=False,
+    deps=False,
+    release=False,
+    docs=False,
+    notify=None,
 ):
     async with open_registry(
         tuple(
-            s
+            (
+                replace(s, args=(*s.args, "--database", str(notify.resolve())))
+                if s.id == "notify"
+                else s
+            )
             for s in BUILTINS
             if (ci or s.id != "ci")
             and (deps or s.id != "deps")
             and (release or s.id != "release")
+            and (docs or s.id != "docs")
+            and (notify or s.id != "notify")
         ),
         full=full,
         github_token=github_token,
@@ -125,10 +158,20 @@ async def connect(
     ci=False,
     deps=False,
     release=False,
+    docs=False,
+    notify=None,
 ):
     async with (
         model_client(config) as client,
-        tool_session(github_token, full=full, ci=ci, deps=deps, release=release) as (
+        tool_session(
+            github_token,
+            full=full,
+            ci=ci,
+            deps=deps,
+            release=release,
+            docs=docs,
+            notify=notify,
+        ) as (
             session,
             tools,
         ),

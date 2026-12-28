@@ -72,7 +72,9 @@ def github(monkeypatch):
             if more:
                 self.send_header("Link", '<https://untrusted.example/>; rel="next"')
             self.end_headers()
-            self.wfile.write(json.dumps(data).encode())
+            self.wfile.write(
+                data if isinstance(data, bytes) else json.dumps(data).encode()
+            )
 
     def queue(data, status=200, more=False, headers=None):
         responses.append((status, data, more, headers or {}))
@@ -422,7 +424,7 @@ def test_manifest_modes_and_unavailable_targets(github, full):
             for entry in session.modules[0]["tools"]:
                 assert entry["inputSchema"] == session.tools[entry["name"]].schema()
                 assert entry["result"] == session.tools[entry["name"]].result
-                assert entry["idempotent"] and entry["version"] == "0.2.3"
+                assert entry["idempotent"] and entry["version"] == "0.2.4"
                 assert entry["errorCodes"] and entry["retry"]
 
     asyncio.run(run())

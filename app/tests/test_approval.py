@@ -16,6 +16,8 @@ from traceable_agent.approval import Operation, WriteVerifier, canonical
 from traceable_agent.catalog import (
     CI_TOOLS,
     DEPS_TOOLS,
+    DOCS_TOOLS,
+    NOTIFY_TOOLS,
     PR_TOOLS,
     RELEASE_TOOLS,
     REPO_TOOLS,
@@ -104,6 +106,8 @@ def test_isolate_bad_service_and_reconnect(fault, reason):
                 + len(CI_TOOLS)
                 + len(DEPS_TOOLS)
                 + len(RELEASE_TOOLS)
+                + len(DOCS_TOOLS)
+                + len(NOTIFY_TOOLS)
                 + 1
             )
             assert all(not m["issues"] for m in reg.modules)
@@ -124,7 +128,7 @@ def test_duplicate_manifest_entries_cannot_shadow_pr():
             assert PR_TOOLS[0].name not in reg.tools
             assert len(reg.tools) == len(REPO_TOOLS) + len(CI_TOOLS) + len(
                 DEPS_TOOLS
-            ) + len(RELEASE_TOOLS)
+            ) + len(RELEASE_TOOLS) + len(DOCS_TOOLS) + len(NOTIFY_TOOLS)
 
     asyncio.run(verify())
 

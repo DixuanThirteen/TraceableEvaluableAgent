@@ -203,11 +203,13 @@ async fn create_once_and_verify_remote_or_hold() {
                         json!({"tag_name":"v1","name":"测试","body":"最终正文\n## 修复","draft":draft,"prerelease":pre,"target_commitish":sha})
                     );
                 }
-                write!(
-                    stream,
-                    "HTTP/1.1 {status} test\r\nConnection: close\r\n\r\n{data}"
-                )
-                .unwrap();
+                // 对于 403/404 等无需读取正文的分支，客户端收到状态就可能关闭连接。
+                let body = data.to_string();
+                let response = format!(
+                    "HTTP/1.1 {status} test\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(response.as_bytes()).unwrap();
             }
         });
         let approval = Approval::new(&"02".repeat(32)).unwrap();

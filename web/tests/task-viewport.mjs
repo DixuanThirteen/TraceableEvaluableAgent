@@ -10,7 +10,7 @@ import { promisify } from 'node:util'
 const chrome = process.env.CHROME_PATH || 'C:/Program Files/Google/Chrome/Application/chrome.exe'
 const dist = new URL('../dist/', import.meta.url)
 
-function scenario(receipts, github, picker) {
+function scenario(receipts, github, picker, notifications) {
   const repository = 'Demo/Code'
   const threads = ['first', 'second'].map(id => ({
     id, title: id, updated_at: '2026-12-23T00:00:00Z', turns: 1, pinned: false, archived: false,
@@ -51,6 +51,11 @@ function scenario(receipts, github, picker) {
   let denyCopy = false
   let deviceFlow = false
   let login
+  const inbox = {
+    enabled: false, catchup: false, targets: [{ id: 'desktop', label: '本机通知中心' }],
+    records: [{ id: 'a'.repeat(32), source_task: task.id, repository, target_id: 'desktop',
+      updated: 1800000000, state: 'delivered', status: '已送达', body: '测试投递' + 'x'.repeat(180) }],
+  }
   if (github) {
     Object.defineProperty(navigator, 'clipboard', { value: {
       async writeText(text) {
@@ -70,6 +75,11 @@ function scenario(receipts, github, picker) {
         environment: { model: 'mock', origin: 'process', baseUrl: 'https://mock.test/v1' },
       }
       if (command === 'chat_threads') return threads
+      if (command === 'query_detail' && notifications && args.id === task.id) return task
+      if (command === 'notifications' && notifications) {
+        if (args.request.operation === 'preferences') inbox.enabled = args.request.enabled
+        return structuredClone(inbox)
+      }
       if (command === 'selection_options') {
         pages.push(args)
         const { kind, value } = args.target
@@ -165,6 +175,31 @@ function scenario(receipts, github, picker) {
   }
   async function check() {
     await sleep()
+    if (notifications) {
+      const dialog = 'dialog[aria-label="通知中心"][open]'
+      const open = () => click('button[aria-label="通知中心"]')
+      const settings = () => click(dialog + ' header button:nth-of-type(2)')
+      await open()
+      const panel = get(dialog)
+      if (!panel.innerText.includes('测试投递') || panel.scrollWidth > panel.clientWidth + 1)
+        throw new Error('inbox layout')
+      await click(dialog + ' article button')
+      if (!panel.innerText.includes('PR #42')) throw new Error('source task')
+      await click(dialog + ' header button')
+      await settings()
+      if (panel.scrollWidth > panel.clientWidth + 1 || panel.querySelectorAll('input[type=password]').length !== 2)
+        throw new Error('settings layout')
+      await click(dialog + ' input[type=checkbox]')
+      if (!inbox.enabled) throw new Error('preferences')
+      const field = dialog + ' input[aria-label="签名密钥"]'
+      get(field).value = 'temporary'
+      get(field).dispatchEvent(new Event('input'))
+      await click(dialog + ' [aria-label="关闭"]')
+      await open()
+      await settings()
+      if (get(field).value) throw new Error('secret persisted')
+      return
+    }
     if (innerWidth <= 730) await click('[aria-label="切换侧栏"]')
     if (github) {
       await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
@@ -389,14 +424,15 @@ function scenario(receipts, github, picker) {
     if (document.querySelectorAll(catalog + 'section').length !== 1 ||
         !get(catalog + 'section').textContent.includes('写入')) throw new Error('reconnect')
     await click(catalog + '[aria-label="关闭"]')
+    if (document.activeElement !== get('.catalog-button')) throw new Error('catalog return focus')
     await click('.result-heading .reuse-pr')
     const input = get('textarea')
     input.value = 'test'
     input.dispatchEvent(new Event('input', { bubbles: true }))
     await sleep()
-    // 原生 dialog 的延迟 close 事件会把焦点还给工具按钮。
-    // 聚焦和按键放在同一个任务中，让 Enter 确实发给输入框。
+    // 延迟到达的原生 close 事件不得抢走输入焦点。
     input.focus()
+    get(catalog).dispatchEvent(new Event('close'))
     if (document.activeElement !== input) throw new Error('composer focus')
     await key('Enter', false)
     const live = '.task-progress .execution-path '
@@ -528,7 +564,8 @@ async function snapshot() {
 const { html, assets } = await snapshot()
 const page = html
   .replace('<head>', '<head><script>(' + scenario + ')(' + process.argv.includes('--receipts') + ',' +
-    process.argv.includes('--github') + ',' + process.argv.includes('--picker') + ')</script>')
+    process.argv.includes('--github') + ',' + process.argv.includes('--picker') + ',' +
+    process.argv.includes('--notifications') + ')</script>')
 // Chrome 虚拟时钟可能跳过绘制帧。等待子页面完成 ResizeObserver 和原生 dialog 事件。
 const github = process.argv.includes('--github')
 let release
@@ -553,7 +590,7 @@ await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
 const profile = await mkdtemp(join(tmpdir(), 'workbench-viewport-'))
 try {
   const sizes = ['500x320', '514x415', '804x505', '1200x800']
-  if (process.argv.includes('--picker')) sizes.unshift('390x640')
+  if (process.argv.includes('--picker') || process.argv.includes('--notifications')) sizes.unshift('390x640')
   for (const size of sizes) {
     const { stdout } = await promisify(execFile)(chrome, [
       '--headless', '--no-first-run', '--disable-background-networking', '--window-size=1360,960',

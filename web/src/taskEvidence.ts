@@ -106,6 +106,15 @@ export function taskItems(task: Task): Fact[] {
         if (text(p.id) && text(p.status) && text(p.target)) {
           const sent = task.events.find(e => e.kind === 'write_dispatched' && e.payload?.id === p.id)
           if (sent && (sent.payload.name !== p.name || sent.payload.target !== p.target)) break
+          if (['send_message','create_reminder','cancel_reminder'].includes(String(p.name))) {
+            if (!sent || task.needs_receipt || task.invalidEvidence || task.events.indexOf(sent) >= step ||
+              !sameRepository(sent.payload.repository, task.repository) || sent.payload.source_task !== p.source_task) break
+            const states: Record<string, string> = { delivered: '已送达本机通知中心', accepted: '渠道已受理，接收情况待核实', pending: '已创建提醒', cancelled: '已取消提醒' }
+            if (p.status === 'failed') add('通知回执', '未完成 · ' + p.target)
+            else if (p.status === 'succeeded' && text(p.message_id) && states[String(p.delivery)])
+              add('通知回执', [states[String(p.delivery)], p.target, 'ID ' + p.message_id, '来源任务 ' + p.source_task, p.service_receipt].filter(Boolean).join('\n'))
+            break
+          }
           if (p.name === 'create_release') {
             if (!sent || task.needs_receipt || task.invalidEvidence || task.events.indexOf(sent) >= step ||
                 !sameRepository(sent.payload.repository, task.repository) || !text(p.tag) || sent.payload.tag !== p.tag ||

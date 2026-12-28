@@ -4040,7 +4040,7 @@ checksum = "8df9b6e13f2d32c91b9bd719c00d1958837bc7dec474d94952798cc8e69eeec3"
 
 [[package]]
 name = "traceable-desktop"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "form_urlencoded",
  "reqwest",
@@ -4058,7 +4058,7 @@ dependencies = [
 
 [[package]]
 name = "traceable-mcp-server"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "form_urlencoded",
  "hmac",

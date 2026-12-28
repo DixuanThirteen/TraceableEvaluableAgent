@@ -231,11 +231,45 @@ impl Agent {
         piped(command)
     }
 
+    // 提醒执行器独立于查询作业。仅读取已经审批的持久队列，不接收模型或 GitHub 凭据。
+    pub fn start_reminders(&self) -> std::io::Result<()> {
+        if !self
+            .data_dir()
+            .join("history.sqlite3.notifications")
+            .is_file()
+        {
+            return Ok(());
+        }
+        let mut command = match self {
+            Self::Development { .. } => {
+                let mut cmd = python();
+                cmd.args(["-m", "traceable_agent.notifications"]);
+                cmd
+            }
+            Self::Installed { .. } => runtime_command(self.runtime_files().0),
+        };
+        #[cfg(windows)]
+        command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+        command
+            .arg("reminders")
+            .arg(self.data_dir().join("history.sqlite3"))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        // 只让这个独立进程在主窗口退出后继续运行。
+        let mut worker = command.into_std().spawn()?;
+        std::thread::spawn(move || {
+            let _ = worker.wait();
+        });
+        Ok(())
+    }
+
     pub async fn read(&self, request: Value) -> Result<Value, String> {
-        let seconds = if request["action"] == "local_data" {
-            120
-        } else {
-            15
+        let seconds = match request["action"].as_str() {
+            Some("local_data") => 120,
+            // 完整清单会依次加载客户端 SDK 和独立通知进程，保留冷启动及退出时间。
+            Some("tool_catalog" | "pr_tools") => 45,
+            _ => 15,
         };
         exchange(
             &mut self.command(Entry::Desktop),
@@ -272,14 +306,28 @@ impl Agent {
         // 外层防挂起上限覆盖 CI 的额外 120 秒和 5 秒清理时间。各任务的实际预算由 Agent 执行。
         let limit = Duration::from_secs(60.max(config.timeout_seconds() + 15) + 125);
         request["model_config"] = config.into_agent_request();
-        exchange(
+        let mut task = exchange(
             &mut self.command(Entry::Desktop),
             request,
             Some((queries, started)),
             limit,
             progress,
         )
-        .await
+        .await?;
+        if task["status"] == "succeeded"
+            && task["events"].as_array().is_some_and(|events| {
+                events
+                    .iter()
+                    .any(|e| e["kind"] == "evidence" && e["payload"]["delivery"] == "pending")
+            })
+            && self.start_reminders().is_err()
+        {
+            task["detail"] = json!(format!(
+                "{}\n提醒已保存，但后台启动失败，请重启应用。",
+                task["detail"].as_str().unwrap_or_default()
+            ));
+        }
+        Ok(task)
     }
 }
 

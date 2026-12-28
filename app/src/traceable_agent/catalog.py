@@ -44,6 +44,9 @@ class Tool:
         fields = (self.fields or PR_FIELDS).copy()
         if model:
             del fields["repository"]
+        if model and self.name in NOTIFY_NAMES:
+            for key in ("source_task", "generation", "evidence", "catchup"):
+                fields.pop(key, None)
         if self.name == "create_release" and model:
             del fields["create_tag"]
         if self.name == "rerun_job" and model:
@@ -103,7 +106,16 @@ class Tool:
                     else "结果不明须核实发布记录，禁止自动重试。"
                 ),
             )
-        if self in REPO_TOOLS + DEPS_TOOLS:
+        if self in NOTIFY_TOOLS:
+            entry.update(
+                idempotent=self.name == "cancel_reminder",
+                permission="已登记通知目标，逐次审批",
+                errorCodes=[-32602, 403, 409, "unknown"],
+                retry="先核对通知中心。结果不明时禁止重发。",
+            )
+        if self in DOCS_TOOLS:
+            entry["permission"] = "公开仓库 Git 树与文件读取"
+        if self in REPO_TOOLS + DEPS_TOOLS + DOCS_TOOLS:
             entry.update(
                 idempotent=True,
                 errorCodes=[-32602, 401, 403, 404, 409, 422, 429, "5xx"],
@@ -458,6 +470,127 @@ RELEASE_TOOLS = (
         },
     ),
 )
+
+
+def string_field(limit):
+    return {"type": "string", "minLength": 1, "maxLength": limit}
+
+
+DOC_BASE = {**REPOSITORY, "revision": string_field(40)}
+SEARCH_FIELDS = {
+    **DOC_BASE,
+    "query": string_field(128),
+    "prefix": {"type": "string", "maxLength": 512, "default": ""},
+    "page": page(),
+}
+LINE = {"type": "integer", "format": "int32", "minimum": 1, "maximum": 131072}
+DOC_SAMPLE = {"repository": "octocat/Hello-World", "revision": "HEAD"}
+DOCS_TOOLS = (
+    Tool(
+        "search_docs",
+        "文档检索",
+        "按关键词查 README、贡献指南和文档段落。revision 首次用附件 SHA 或 HEAD，此后用已返回的 SHA。prefix 可限定路径前缀，每页 10 个文件。",
+        "如何启动？",
+        "matches",
+        fields=SEARCH_FIELDS,
+        sample={**DOC_SAMPLE, "query": "Hello"},
+    ),
+    Tool(
+        "search_code",
+        "代码检索",
+        "在相同 revision 查询脚本名、符号、路径或关键词，可按 prefix 限定源码或配置。",
+        "测试脚本在哪？",
+        "matches",
+        fields=SEARCH_FIELDS,
+        sample={**DOC_SAMPLE, "query": "test"},
+    ),
+    Tool(
+        "read_repo_file",
+        "读取文件行段",
+        "读取已核实的路径，revision 用同一 SHA。行号从 1 开始，含首尾，最多 100 行，不得超过文件总行数。",
+        "读取 README 第 1 行。",
+        "lines",
+        fields={
+            **DOC_BASE,
+            "path": string_field(512),
+            "start_line": LINE,
+            "end_line": LINE,
+        },
+        sample={**DOC_SAMPLE, "path": "README", "start_line": 1, "end_line": 1},
+    ),
+)
+DOCS_NAMES = {t.name for t in DOCS_TOOLS}
+NOTIFY_BASE = {
+    **REPOSITORY,
+    "target_id": string_field(40),
+    "source_task": string_field(32),
+    "generation": string_field(32),
+}
+MESSAGE = {
+    **NOTIFY_BASE,
+    "content": string_field(3000),
+    "evidence": {"type": "string", "maxLength": 4096},
+}
+DEST = {
+    "repository": "demo/project",
+    "target_id": "desktop",
+    "source_task": "a" * 32,
+    "generation": "b" * 32,
+}
+NOTE = {**DEST, "content": "核对构建", "evidence": ""}
+
+
+def notification_permission(repo):
+    return "notify:write"
+
+
+NOTIFY_TOOLS = (
+    Tool(
+        "send_message",
+        "发送消息",
+        "向用户明确指定的已登记 target_id 发送经审批的正文。证据由应用附加。",
+        "发送消息到 desktop",
+        "receipt",
+        "批准后立即发至指定目标。",
+        notification_permission,
+        MESSAGE,
+        NOTE,
+    ),
+    Tool(
+        "create_reminder",
+        "创建提醒",
+        "设置到期自动发送的提醒，trigger_at 必须是带偏移量的 ISO 8601 时间，timezone 为 IANA 时区。",
+        "提醒 desktop 复查发布",
+        "receipt",
+        "批准后持久保存，到期将自动发送，无需再次确认。",
+        notification_permission,
+        {
+            **MESSAGE,
+            "catchup": {"type": "boolean"},
+            "trigger_at": string_field(40),
+            "timezone": string_field(64),
+        },
+        {
+            **NOTE,
+            "catchup": False,
+            "trigger_at": "2030-01-01T09:00:00+08:00",
+            "timezone": "Asia/Shanghai",
+        },
+    ),
+    Tool(
+        "cancel_reminder",
+        "取消提醒",
+        "按原目标和完整 reminder_id 取消未发送提醒。",
+        "取消 desktop 的指定提醒",
+        "receipt",
+        "仅取消待发送提醒，已发送的消息无法撤回。",
+        notification_permission,
+        {**NOTIFY_BASE, "reminder_id": string_field(32)},
+        {**DEST, "reminder_id": "c" * 32},
+    ),
+)
+NOTIFY_NAMES = {t.name for t in NOTIFY_TOOLS}
+
 RELEASE_NAMES = {t.name for t in RELEASE_TOOLS}
 DEPS_NAMES = {t.name for t in DEPS_TOOLS}
 CI_NAMES = {t.name for t in CI_TOOLS}

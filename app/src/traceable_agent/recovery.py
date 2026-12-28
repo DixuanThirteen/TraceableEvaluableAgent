@@ -4,6 +4,8 @@ import json
 import os
 from datetime import datetime
 
+from . import notifications
+from .catalog import NOTIFY_NAMES
 from .ci import job_source
 from .validation import check_prompt, extract_pr
 
@@ -86,6 +88,7 @@ def needs_receipt(db, task_id):
     expected_target = None
     selected = None
     publishing = False
+    notifying = False
     actions = {}
     outstanding = {}
     seen = set()
@@ -108,6 +111,12 @@ def needs_receipt(db, task_id):
         ):
             return True
         if kind == "validated":
+            if payload.get("notify") is True:
+                if payload.get("mode") != "full" or notifying:
+                    return True
+                notifying = True
+                selected = payload.get("target")
+                continue
             if payload.get("release") is True:
                 try:
                     selected = payload["target"]
@@ -148,6 +157,23 @@ def needs_receipt(db, task_id):
         name = payload.get("name")
         if "name" in payload and (not isinstance(name, str) or not name.strip()):
             return True
+        if notifying and name not in NOTIFY_NAMES:
+            return True
+        if name in NOTIFY_NAMES:
+            if (
+                not notifying
+                or not payload.get("source_task")
+                or not payload.get("repository")
+                or name != "cancel_reminder"
+                and payload["source_task"] != task_id
+            ):
+                return True
+            if kind == "write_dispatched":
+                actions[key] = payload
+            elif key not in actions or not notifications.valid_receipt(
+                payload, actions[key]
+            ):
+                return True
         if name == "create_release":
             from . import release
 
@@ -172,14 +198,18 @@ def needs_receipt(db, task_id):
             ):
                 return True
         if name == "rerun_job":
-            if not selected or "repository" not in payload:
+            if (
+                not isinstance(selected, dict)
+                or selected.get("kind") != "run"
+                or "repository" not in payload
+            ):
                 return True
             rid, jid, attempt, sha = (
                 payload.get(k) for k in ("run_id", "job_id", "attempt", "sha")
             )
             if (
                 not all(type(n) is int and n > 0 for n in (rid, jid, attempt))
-                or str(rid) != selected["value"]
+                or str(rid) != selected.get("value")
                 or not isinstance(sha, str)
                 or len(sha) != 40
                 or sha != selected.get("sha", sha)
@@ -195,7 +225,11 @@ def needs_receipt(db, task_id):
         if kind == "write_dispatched":
             if key[0] in seen:
                 return True
-            if name not in ("rerun_job", "create_release") and (name or "#" in key[1]):
+            if (
+                name not in NOTIFY_NAMES
+                and name not in ("rerun_job", "create_release")
+                and (name or "#" in key[1])
+            ):
                 try:
                     bound_target = f"{repository}#{extract_pr(question, repository)}"
                 except ValueError:

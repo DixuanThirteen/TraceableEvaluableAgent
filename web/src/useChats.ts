@@ -16,7 +16,9 @@ function wantsRepositoryQuery(text: string) {
   const search = /搜|找|查|列|有哪|最近|最新|多少|未关闭|开放|待处理|open|closed|list|search|find/i
   const items = /issue|pr\b|pull request|工单|工作项|缺陷|待办|合并请求|bug|问题单/i
   const actions = /\b(?:ci|actions|workflows?|rerun|jobs?)\b|工作流|流水线|重跑|持续集成|(?:检查|构建|测试|作业).{0,6}(?:失败|不通过|没通过|未通过|没过)|失败的?(?:检查|构建|测试|作业)|failed checks?|checks? (?:have )?fail(?:ed|ing)?/i
-  return releases.test(text) || dependencies.test(text) || actions.test(text) || reference.test(text) || history.test(text) || (search.test(text) && items.test(text))
+  const onboarding = /上手|启动|跑测试|运行测试|测试命令|运行项目|怎么运行|如何运行|项目入口|入口文件|定位入口|程序入口|搜(?:索)?代码|源码|文档检索|查文档|贡献指南|README|CONTRIBUTING|读取.{0,80}(?:行|文件)|search_docs|search_code|read_repo_file|getting started|run (?:the )?tests|entry point/i
+  const notice = /发给|发到|发送消息|发送到|通知到|提醒|send (?:a )?message|remind/i
+  return onboarding.test(text) || notice.test(text) || releases.test(text) || dependencies.test(text) || actions.test(text) || reference.test(text) || history.test(text) || (search.test(text) && items.test(text))
 }
 
 export function useChats(settings?: ModelSettings) {

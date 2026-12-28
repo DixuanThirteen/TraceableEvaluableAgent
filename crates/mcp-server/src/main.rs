@@ -1,5 +1,6 @@
 mod actions;
 mod dependencies;
+mod knowledge;
 mod releases;
 use std::sync::{Arc, Mutex};
 
@@ -137,6 +138,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     if std::env::args().nth(1).as_deref() == Some("--deps") {
         dependencies::Dependencies { github }
+            .serve((input, stdout()))
+            .await?
+            .waiting()
+            .await?;
+        return Ok(());
+    }
+    if std::env::args().nth(1).as_deref() == Some("--docs") {
+        knowledge::Knowledge { github }
             .serve((input, stdout()))
             .await?
             .waiting()
