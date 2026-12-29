@@ -176,6 +176,12 @@ def commit_sha(previous, prefix):
 
 
 def check_chain(target, previous, p):
+    if "runs" in p:
+        expected = target.get("sha") or next(
+            (d["overview"].get("head_sha") for d in previous if "overview" in d), None
+        )
+        if expected and any(r["sha"].lower() != expected.lower() for r in p["runs"]):
+            raise ValueError("运行列表与已核实的 SHA 不一致。")
     if "run" in p:
         row = p["run"]
         expected = target.get("sha") or next(
@@ -242,6 +248,7 @@ def valid_result(name, args, data):
                 data["source_url"] == base
                 and isinstance(data["runs"], list)
                 and len(data["runs"]) <= 20
+                and len({r["run_id"] for r in data["runs"]}) == len(data["runs"])
                 and all(
                     valid_run(r)
                     and (not args.get("branch") or r["branch"] == args["branch"])
@@ -406,3 +413,51 @@ async def follow(run, receipt, read):
             "运行中。" if r["status"] == "in_progress" else "正在排队或等待。"
         )
     return f"{prefix}\n{summary}请查询该运行的最新状态，无需再次重跑。"
+
+
+def choices(data, prompt):
+    rows = data.get("runs", [])
+    if not rows or len({r["sha"] for r in rows}) != 1:
+        return []
+    explicit = [r for r in rows if re.search(rf"(?<!\d){r['run_id']}(?!\d)", prompt)]
+    if len(explicit) == 1:
+        return explicit
+    failed = [r for r in rows if r["conclusion"] in ("failure", "timed_out")]
+    if failed and re.search("失败|fail", prompt, re.IGNORECASE):
+        rows = failed
+    return [
+        {
+            k: r.get(k)
+            for k in (
+                "run_id",
+                "workflow",
+                "branch",
+                "updated_at",
+                "status",
+                "conclusion",
+            )
+        }
+        for r in rows
+    ]
+
+
+def facts(previous):
+    return "".join(
+        f"\n已核实运行 {p['run']['run_id']}，失败作业 {sum(j['conclusion']=='failure' for j in p['jobs'])} 个。"
+        for p in previous
+        if "jobs" in p
+    )
+
+
+def conclusion(previous, summary, investigate):
+    runs = [r for p in previous for r in p.get("runs", [])]
+    if any("runs" in p for p in previous) and not runs:
+        summary = "未查到匹配的 CI 运行，无法核实失败原因。"
+    elif investigate and not any(p.get("jobs") for p in previous):
+        summary = "未取得匹配的 CI 作业，无法核实失败原因。"
+    notes = []
+    if any(p.get("incomplete") for p in previous):
+        notes.append("结果不完整，请回看来源核实。")
+    if any(p["log"]["status"] != "available" for p in previous if "log" in p):
+        notes.append("未取得日志正文，具体原因仍需核实。")
+    return "\n".join([summary, *notes])

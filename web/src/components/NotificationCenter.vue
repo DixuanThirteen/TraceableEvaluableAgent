@@ -1,17 +1,17 @@
 <script setup lang="ts">
-import { ref, useTemplateRef } from 'vue'
+import { onMounted, ref, useTemplateRef } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { Bell, RefreshCw, X } from '@lucide/vue'
 import QueryResult from './QueryResult.vue'
 import { useQueryHistory } from '../useQueryHistory'
 
-defineProps<{ busy: boolean }>()
+const props = defineProps<{ busy: boolean; embedded?: boolean }>()
 interface RecordItem {
   id: string; source_task: string; repository: string; target_id: string; updated: number
   trigger_at?: string; timezone?: string; body?: string; state: string; status: string; receipt: string; evidence: string
 }
 interface Center {
-  targets: { id: string; label: string }[]; records: RecordItem[]; enabled: boolean; catchup: boolean
+  targets: { id: string; label: string; verification?: string }[]; records: RecordItem[]; enabled: boolean; catchup: boolean
 }
 const modal = useTemplateRef('modal')
 const center = ref<Center>()
@@ -46,15 +46,26 @@ async function update(operation = 'list', fields = {}) {
     working.value = false
   }
 }
+onMounted(() => { if (props.embedded) void update() })
+function verification(state?: string) {
+  if (state === 'delivered') return '已验证本机投递'
+  if (state === 'accepted') return '飞书接口已接受，群内实收待核对'
+  return '已登记，待验证'
+}
 function open() {
-  settings.value = false
+  settings.value = !!props.embedded
   modal.value?.showModal()
   void update()
 }
 </script>
 
 <template>
-  <button class="icon-button" title="通知中心" aria-label="通知中心" @click="open"><Bell :size="17" /></button>
+  <section v-if="embedded">
+    <p v-if="error" role="alert">{{ error }}</p>
+    <p v-for="item in center?.targets" :key="item.id">{{ item.label }} · {{ item.id }} · {{ verification(item.verification) }}</p>
+    <button class="secondary" @click="open">管理通知渠道与回执</button>
+  </section>
+  <button v-else class="icon-button" title="通知中心" aria-label="通知中心" @click="open"><Bell :size="17" /></button>
   <dialog ref="modal" aria-label="通知中心" @cancel="clear">
     <header>
       <strong>通知中心</strong>
@@ -75,7 +86,7 @@ function open() {
         <label><input type="checkbox" :checked="center.enabled" @change="update('preferences', { enabled: !center.enabled, catchup: center.catchup })" />允许退出后继续执行提醒</label>
         <label><input type="checkbox" :checked="center.catchup" @change="update('preferences', { enabled: center.enabled, catchup: !center.catchup })" />新提醒延误 24 小时内补发（默认延误超过 60 秒标记错过）</label>
         <h3>已登记目标</h3>
-        <p v-for="t in center.targets" :key="t.id">{{ t.label }} · <code>{{ t.id }}</code>
+        <p v-for="t in center.targets" :key="t.id">{{ t.label }} · <code>{{ t.id }}</code> · {{ verification(t.verification) }}
           <button v-if="t.id !== 'desktop'" class="secondary" @click="update('remove', { target_id: t.id })">移除并停止待发提醒</button>
         </p>
         <form autocomplete="off" @submit.prevent="update('save', { target_id: target, label, hook, key: secret })">

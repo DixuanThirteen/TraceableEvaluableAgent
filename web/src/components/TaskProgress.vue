@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onUnmounted, ref, useTemplateRef, watch } from 'vue'
 import { Clock3, LoaderCircle } from '@lucide/vue'
 import { eventLabel } from '../query'
 import { targetLabel } from '../threads'
@@ -20,20 +20,25 @@ const target = computed(() => {
   if (attachment) return 'PR #' + attachment.number
   return target && target.kind !== 'repository' ? targetLabel(target) : repository
 })
+const choices = computed(() => budget.value?.choices)
+const options = useTemplateRef('options')
 const number = ref('')
 const error = ref('')
-const matches = computed(() => !needsNumber.value || number.value.trim() === String(props.chat.attachment?.number))
+const matches = computed(() => choices.value
+  ? choices.value.some(item => item.run_id === Number(number.value))
+  : !needsNumber.value || number.value.trim() === String(props.chat.attachment?.number))
 const blocked = computed(() => props.chat.cancelling || props.chat.responding || !seconds.value)
 watch(() => budget.value?.ticket, () => {
   number.value = error.value = ''
   now.value = performance.now()
-})
+  if (choices.value) void nextTick(() => options.value?.querySelector('input')?.focus())
+}, { immediate: true })
 async function respond(approve: boolean) {
   const attachment = props.chat.attachment
   if ((!attachment && !props.chat.repository) || blocked.value || (approve && !matches.value)) return
   error.value = ''
   try {
-    await props.chat.decide(approve, needsNumber.value && approve ? Number(number.value) : attachment?.number)
+    await props.chat.decide(approve, choices.value || needsNumber.value ? (approve ? Number(number.value) : undefined) : attachment?.number)
   } catch {
     error.value = '未能发送操作决定，请重试或停止任务。'
   }
@@ -56,13 +61,21 @@ async function respond(approve: boolean) {
     </div>
     <form v-if="budget?.ticket != null && !budget.write" @submit.prevent="respond(true)">
       <p>{{ chat.attachment?.repository || chat.repository }}<template v-if="chat.attachment"> #{{ chat.attachment.number }}</template><template v-else-if="chat.target && chat.target.kind !== 'repository'"> · {{ targetLabel(chat.target) }}</template> · 确认后只读查询，结果交给 {{ chat.submittedModel || '本轮模型' }}。等待计入时限。</p>
+      <fieldset v-if="choices" ref="options" :disabled="blocked">
+        <legend>同一提交有多个 CI 运行，请选择要检查的一次</legend>
+        <label v-for="row in choices" :key="row.run_id">
+          <input v-model="number" type="radio" name="ci-run" :value="String(row.run_id)" @keydown.enter.prevent="respond(true)" @keydown.esc.prevent="respond(false)" />
+          <span>{{ row.workflow }} · #{{ row.run_id }} · {{ row.branch || '未知分支' }}<br />
+            {{ row.updated_at || '时间未知' }} · {{ row.status }} · {{ row.conclusion || '尚无结论' }}</span>
+        </label>
+      </fieldset>
       <label v-if="needsNumber">请补充已选 PR 编号
         <input v-model="number" class="field" inputmode="numeric" maxlength="10" placeholder="PR 编号" />
       </label>
       <p v-if="needsNumber && number && !matches" role="alert">编号不一致。若要更换 PR，请拒绝后重新选择附件。</p>
       <p v-if="error" class="error-text" role="alert">{{ error }}</p>
       <div class="line">
-        <button type="button" class="secondary" :disabled="blocked" @click="respond(false)">拒绝</button>
+        <button type="button" class="secondary" :disabled="blocked" @click="respond(false)">{{ choices ? '取消选择' : '拒绝' }}</button>
         <button class="primary" :disabled="blocked || !matches">{{ chat.responding ? '已发送决定' : '确认执行' }}</button>
       </div>
     </form>
@@ -77,6 +90,9 @@ async function respond(approve: boolean) {
 b { display: flex; gap: 6px; align-items: center; color: var(--secondary-text); font-weight: 500; }
 form { display: grid; gap: 10px; margin-top: 12px; overflow-wrap: anywhere; }
 label { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+fieldset { min-width: 0; max-height: 32vh; overflow: auto; margin: 0; padding: 6px; border: 1px solid var(--border); }
+fieldset label { flex-wrap: nowrap; padding: 6px; cursor: pointer; }
+fieldset input { flex: none; }
 input { max-width: 10rem; }
 @media (max-height: 400px) {
   .task-progress > .line { gap: 2px 8px; line-height: 1.35; }

@@ -243,7 +243,6 @@ async def execute_write(
     if check() != op:
         raise QueryError("目标、内容或权限已变化，本次批准已失效。")
     # 事件写入与运行状态检查共用 SQL。取消、重启及迟到回复都无法再次取得批准。
-    run.remaining -= 1
     run.record("write_dispatched", audit)
     receipt = await dispatch(op)
     if (

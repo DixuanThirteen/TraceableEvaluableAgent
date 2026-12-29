@@ -4,6 +4,7 @@ import asyncio
 import json
 from collections import deque
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from importlib.metadata import version
 from threading import Thread
 from urllib.parse import parse_qs, urlsplit
 
@@ -424,7 +425,9 @@ def test_manifest_modes_and_unavailable_targets(github, full):
             for entry in session.modules[0]["tools"]:
                 assert entry["inputSchema"] == session.tools[entry["name"]].schema()
                 assert entry["result"] == session.tools[entry["name"]].result
-                assert entry["idempotent"] and entry["version"] == "0.2.4"
+                assert entry["idempotent"] and entry["version"] == version(
+                    "traceable-agent"
+                )
                 assert entry["errorCodes"] and entry["retry"]
 
     asyncio.run(run())

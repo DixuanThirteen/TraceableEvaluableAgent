@@ -171,7 +171,7 @@ fn decide_query(
     queries: State<'_, Queries>,
     ticket: u64,
     approve: bool,
-    number: Option<i32>,
+    number: Option<u64>,
     edit: Option<String>,
 ) -> Result<(), String> {
     queries.signal(Signal::Decide {

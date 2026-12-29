@@ -1,12 +1,13 @@
 [project]
 name = "traceable-agent"
-version = "0.2.4"
+version = "0.3.0"
 description = "Query public GitHub PRs through MCP and inspect local execution history"
 authors = [
     { name = "dixuan", email = "dixuan_li@qq.com" }
 ]
 requires-python = ">=3.14"
 dependencies = [
+    "langgraph>=1.0,<2",
     "mcp>=1.12,<2",
     "openai>=3.49.0",
     "tzdata>=2026.6",

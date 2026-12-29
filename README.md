@@ -4,7 +4,9 @@
 
 TraceableEvaluableAgent 是一款面向公开 GitHub 仓库的 AI 助手，提供 Windows 桌面端和命令行。你可以用它了解一次拉取请求（Pull Request，简称 PR）改了什么，也可以复查模型查了哪些数据、用了多长时间，以及回答是否与查询结果一致。
 
-**[下载 v0.2.4 Windows x64 安装包](https://github.com/DixuanThirteen/TraceableEvaluableAgent/releases/download/v0.2.4/TraceableEvaluableAgent_0.2.4_x64-setup.exe)** · [发布说明与 SHA-256](https://github.com/DixuanThirteen/TraceableEvaluableAgent/releases/tag/v0.2.4) · [使用指南](docs/使用指南.md)
+**[下载 v0.3.0 Windows x64 安装包](https://github.com/DixuanThirteen/TraceableEvaluableAgent/releases/download/v0.3.0/TraceableEvaluableAgent_0.3.0_x64-setup.exe)** · [发布说明与 SHA-256](https://github.com/DixuanThirteen/TraceableEvaluableAgent/releases/tag/v0.3.0) · [使用指南](docs/使用指南.md)
+
+**v0.3.0 正式版**支持在同一任务里查 PR、选择 CI 运行、核实失败作业，并在完整模式下预览和审批通知。可在历史记录中核对各步证据。详见[排查 CI 失败](docs/使用指南.md#在同一任务中排查-ci-失败)。
 
 **v0.2.4 正式版**新增[仓库上手问答](docs/使用指南.md#仓库上手问答)和[通知与提醒](docs/使用指南.md#通知与提醒)。你可以对照同一次提交的 README、测试脚本和源码，查看带行号的引用。切换至完整模式后，还可以逐项批准发送消息、创建提醒或取消待发提醒。六个服务共提供 24 个工具，默认只读模式开放 19 个。
 

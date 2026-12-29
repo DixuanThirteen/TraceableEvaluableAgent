@@ -26,7 +26,7 @@ export interface TaskSummary {
   elapsed_ms: number | null
   detail: string
   execution?: Execution
-  last_event?: 'awaiting_confirmation' | 'needs_number' | 'declined'
+  last_event?: 'awaiting_confirmation' | 'needs_number' | 'needs_run' | 'declined'
   has_result?: boolean
 }
 
@@ -53,6 +53,7 @@ export interface Progress {
     milliseconds: number
     tool: string | null
     ticket: number | null
+    choices?: { run_id: number; workflow: string; branch: string | null; updated_at: string | null; status: string; conclusion: string | null }[]
     write?: { reason: string; target: string; content: string; impact: string; editable?: boolean }
   }
 }
@@ -151,6 +152,7 @@ export function taskState(task: TaskSummary & { events?: QueryEvent[] }, verifie
   const last = task.events?.at(-1)?.kind ?? task.last_event
   let label = statusLabel[task.status]
   if (task.status === 'running' && last === 'awaiting_confirmation') label = '等待确认'
+  if (task.status === 'running' && last === 'needs_run') label = '等待选择 CI 运行'
   if (task.status === 'running' && last === 'needs_number') label = '等待补充编号'
   if (task.status === 'cancelled' && last === 'declined') label = '已拒绝'
   if (task.status === 'succeeded' && task.events?.some(e => e.kind === 'rerun_accepted')) {
@@ -169,6 +171,7 @@ export const eventLabel: Record<string, string> = {
   started: '创建任务', validated: '核对查询对象', mcp_ready: '连接 MCP 服务',
   model_request: '发送模型请求', model_reply: '接收模型回复',
   tool_request: '调用查询工具', tool_result: '收到查询结果', error: '执行错误',
+  needs_run: '请选择 CI 运行', run_selected: '已选择 CI 运行',
   needs_number: '等待补充 PR 编号', awaiting_confirmation: '等待确认',
   confirmed: '已确认操作', declined: '已拒绝操作',
   write_dispatched: '提交已批准的写入', evidence: '记录证据', expired: '证据已过期', truncated: '内容已截断',

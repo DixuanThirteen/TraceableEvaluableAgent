@@ -54,6 +54,9 @@ watch(() => props.chat.progress, async step => {
 
 watch(() => props.chat.progress?.budget?.ticket, ticket => {
   if (ticket != null && props.chat.running && conversation.value?.getClientRects().length) locate()
+  else if (ticket == null && props.chat.running && document.activeElement === document.body) {
+    conversation.value?.querySelector<HTMLElement>('.task-progress')?.focus({ preventScroll: true })
+  }
 }, { flush: 'post' })
 
 watch(() => props.chat.attachment, async (attachment, previous) => {

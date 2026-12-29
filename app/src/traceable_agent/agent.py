@@ -1,13 +1,14 @@
 """命令行和桌面端共用的仓库查询流程，负责模型选工具、执行预算和任务终态。"""
 
 import asyncio
+import hashlib
 import json
 import re
 from collections.abc import Callable
 from datetime import datetime
 from time import monotonic
 
-from . import ci, deps, knowledge, notifications, release
+from . import ci, deps, knowledge, notifications, orchestration, release
 from .approval import validate_write
 from .catalog import (
     CI_NAMES,
@@ -106,6 +107,11 @@ class Run:
         self.operations = set()
         self.remaining = TOOL_LIMIT
         self.rerun_candidate = None
+        self.node = "identify"
+        self.round = self.wait_version = 0
+        self.active_tool = self.selected_run = self.choose_run = None
+        self.excluded = {}
+        self.reserved = 0
         self.execution = None
         if self.config:
             self.execution = {**self.config.metadata(), "calls": []}
@@ -119,8 +125,18 @@ class Run:
             prompt=prompt,
             experiment=experiment,
         )
-        if progress:
-            progress(self.task_id, "started")
+        if self.execution:
+            public_config = json.dumps(self.config.metadata(), sort_keys=True)
+            self.execution["trace"] = {
+                "task_id": self.task_id,
+                "thread_id": thread_id,
+                "parent_id": parent_id,
+                "config_version": hashlib.sha256(public_config.encode()).hexdigest()[
+                    :16
+                ],
+                "template": "0.3.0",
+                "events": [],
+            }
 
     def record(self, kind: str, payload: dict):
         now = monotonic()
@@ -128,11 +144,17 @@ class Run:
             raise TimeoutError
         elapsed = round((now - self.last) * 1000)
         # 事件入库后才通知界面。若其他连接已结束任务，停止处理迟到的结果。
-        execution = (
-            self.execution
-            if kind in ("model_request", "model_reply", "error")
-            else None
-        )
+        execution = self.execution
+        if kind in ("tool_request", "write_dispatched"):
+            if not self.remaining:
+                raise QueryError("已达到工具执行上限。")
+            self.remaining -= 1
+            if self.reserved:
+                self.reserved -= 1
+        if execution:
+            orchestration.record(
+                self, kind, payload, round((now - self.started) * 1000)
+            )
         if not self.history.event(
             self.task_id, kind, payload, elapsed, execution=execution
         ):
@@ -512,28 +534,79 @@ async def _query(run: Run, question: str, github_token: str | None, review=None)
         issues = [
             f"{m['module']} · {issue}" for m in session.modules for issue in m["issues"]
         ]
-        available = (
-            {name: session.tools[name] for name in ready["tools"]}
-            if extended
-            else session.tools
-        )
+        available = {name: session.tools[name] for name in ready["tools"]}
         if issues:
             ready["issues"] = issues
+        run.node = "candidates"
         run.record("mcp_ready", ready)
         overview = files = None
         private_contents = set()
         confirmed_writes = []
         first_diff = deps_query and deps.pr_comparison(prompt, number)
-        while True:
-            turn_tools = tools
-            turn_available = available
+        turn_tools = turn_available = calls = reply = batch = missing = None
+        reads = set()
+        list_only = re.search(
+            r"(?:列出|列举|列一下|列表|哪些运行|list runs)", prompt, re.IGNORECASE
+        ) and not re.search("原因|为什么|排查|步骤|日志|作业|why", prompt, re.IGNORECASE)
+        investigate = (
+            ci_query
+            and not list_only
+            and bool(
+                re.search(
+                    r"失败|不通过|未通过|没过|日志|原因|作业|why|fail|jobs?",
+                    prompt,
+                    re.IGNORECASE,
+                )
+            )
+        )
+
+        async def candidates():
+            nonlocal turn_tools, turn_available
+            eligible = {
+                name
+                for name, spec in available.items()
+                if session.tools.get(name) is spec and (spec.read_only or run.full)
+            }
+            if ci_query:
+                if number and not overview:
+                    eligible -= CI_NAMES | {"get_commit"} | NOTIFY_NAMES
+                if number and not any("runs" in p for p in previous):
+                    eligible.discard("list_run_jobs")
+                if not any("jobs" in p for p in previous):
+                    eligible -= {"get_job_log_excerpt", "rerun_job"}
+                if investigate and not any(p.get("jobs") for p in previous):
+                    eligible -= NOTIFY_NAMES
+                if run.selected_run:
+                    eligible.discard("list_runs")
+
+            turn_tools = [t for t in tools if t["function"]["name"] in eligible]
+            turn_available = {
+                t["function"]["name"]: available[t["function"]["name"]]
+                for t in turn_tools
+            }
+            if run.selected_run and "list_run_jobs" in turn_available:
+                for entry in turn_tools:
+                    if entry["function"]["name"] == "list_run_jobs":
+                        schema = entry["function"]["parameters"]["properties"]
+                        schema["run_id"] = {
+                            **schema["run_id"],
+                            "enum": [run.selected_run],
+                        }
             if first_diff and not previous:
-                if "diff_lockfile" not in available:
+                if "diff_lockfile" not in turn_available:
                     raise QueryError("依赖比较工具未连接，请检查内置工具清单。")
                 turn_tools = [
                     t for t in tools if t["function"]["name"] == "diff_lockfile"
                 ]
                 turn_available = {"diff_lockfile": available["diff_lockfile"]}
+            run.excluded = orchestration.exclusions(
+                turn_available, session.tools, run.full
+            )
+            if not turn_tools:
+                raise QueryError("当前范围内没有可用工具，请检查权限和服务连接。")
+
+        async def select():
+            nonlocal reply, calls
             request = {
                 **run.config.parameters(),
                 "messages": run.config.fit_messages(messages.copy(), turn_tools),
@@ -548,55 +621,66 @@ async def _query(run: Run, question: str, github_token: str | None, review=None)
                 for content in private_contents:
                     reply["content"] = reply["content"].replace(content, "[REDACTED]")
             calls = reply.get("tool_calls", [])
-            if calls == []:
-                run.record("model_reply", reply)
-                if notice and not previous:
-                    raise QueryError(
-                        "未执行通知。请明确目标 ID、正文，提醒还需时间和时区，取消需完整提醒 ID。"
-                    )
-                if deps_query and not any(
-                    "dependencies" in p or "changes" in p or "advisories" in p
-                    for p in previous
-                ):
-                    raise QueryError(
-                        "模型未取得依赖证据。请明确清单路径、提交或包名和版本。"
-                    )
-                if run.remaining == (ci.LIMIT if extended else TOOL_LIMIT):
-                    if ci_query:
-                        raise QueryError("模型未查询 CI，请指定运行或工作流后重查。")
-                    raise QueryError(
-                        "模型未调用工具。请明确要查询的 Issue、PR、提交或文件及版本。"
-                        if run.target
-                        else "模型未调用工具。请询问 PR 概况、变更文件或主讨论区。"
-                    )
-                # 模型只看到脱敏参数。写入结论由核验通过的回执生成，不能从模型复述还原正文。
-                if confirmed_writes:
-                    summary = "\n".join(confirmed_writes)
-                    if previous:
-                        summary += "\n本次查询的只读结果见下方证据。"
-                    return summary
-                summary = (reply.get("content") or "").strip()
-                if not summary or summary == NO_REPLY:
-                    raise QueryError("模型未返回查询说明。")
-                if ci_query and re.search(
-                    "重跑|重新运行|重新执行|再跑|re-?run", prompt, re.IGNORECASE
-                ):
-                    summary = "本次未提交重跑请求。" + (
-                        "\n" + summary if summary else ""
-                    )
-                if notice:
-                    return "本次没有执行通知操作。\n" + summary
-                if docs_query:
-                    return knowledge.summary(summary, previous)
-                if release_query:
-                    return (
-                        "本次没有创建远端发布。\n" + summary
-                        if release.write_requested(prompt)
-                        else summary
-                    )
-                if deps_query:
-                    return deps.summary(summary, previous)
-                return _ground_summary(question, summary, overview, files)
+            orchestration.record(
+                run,
+                "proposal",
+                {"proposed": orchestration.proposal_names(calls)},
+                round((monotonic() - run.started) * 1000),
+            )
+            return calls != []
+
+        async def conclude():
+            run.record("model_reply", reply)
+            if notice and not previous:
+                raise QueryError(
+                    "未执行通知。请明确目标 ID、正文，提醒还需时间和时区，取消需完整提醒 ID。"
+                )
+            if deps_query and not any(
+                "dependencies" in p or "changes" in p or "advisories" in p
+                for p in previous
+            ):
+                raise QueryError(
+                    "模型未取得依赖证据。请明确清单路径、提交或包名和版本。"
+                )
+            if run.remaining == (ci.LIMIT if extended else TOOL_LIMIT):
+                if ci_query:
+                    raise QueryError("模型未查询 CI，请指定运行或工作流后重查。")
+                raise QueryError(
+                    "模型未调用工具。请明确要查询的 Issue、PR、提交或文件及版本。"
+                    if run.target
+                    else "模型未调用工具。请询问 PR 概况、变更文件或主讨论区。"
+                )
+            # 模型只看到脱敏参数。写入结论由核验通过的回执生成，不能从模型复述还原正文。
+            if confirmed_writes:
+                summary = "\n".join(confirmed_writes)
+                if previous:
+                    summary += "\n本次查询的只读结果见下方证据。"
+                return summary
+            summary = (reply.get("content") or "").strip()
+            if not summary or summary == NO_REPLY:
+                raise QueryError("模型未返回查询说明。")
+            if ci_query and re.search(
+                "重跑|重新运行|重新执行|再跑|re-?run", prompt, re.IGNORECASE
+            ):
+                summary = "本次未提交重跑请求。" + ("\n" + summary if summary else "")
+            if ci_query:
+                summary = ci.conclusion(previous, summary, investigate)
+            if notice:
+                return "本次没有执行通知操作。\n" + summary
+            if docs_query:
+                return knowledge.summary(summary, previous)
+            if release_query:
+                return (
+                    "本次没有创建远端发布。\n" + summary
+                    if release.write_requested(prompt)
+                    else summary
+                )
+            if deps_query:
+                return deps.summary(summary, previous)
+            return _ground_summary(question, summary, overview, files)
+
+        async def validate():
+            nonlocal missing, batch, reply
             # 参数是嵌套 JSON 字符串。整批校验通过前，不能把原文写入事件。
             missing = set()
             try:
@@ -612,9 +696,45 @@ async def _query(run: Run, question: str, github_token: str | None, review=None)
                     previous,
                     extended,
                 )
+                if (
+                    investigate
+                    and len(batch) > 1
+                    and any(name == "list_runs" for name, _ in batch.values())
+                ):
+                    raise QueryError("请先单独核实 CI 运行，再选择要检查的作业。")
+                for name, args in batch.values():
+                    if (
+                        name == "list_run_jobs"
+                        and run.selected_run
+                        and args["run_id"] != run.selected_run
+                    ):
+                        raise QueryError("运行 ID 与本次选择不符，未查询其他运行。")
+                    if turn_available[name].read_only:
+                        defaults = {
+                            key: field["default"]
+                            for key, field in (
+                                turn_available[name].fields or {}
+                            ).items()
+                            if "default" in field
+                        }
+                        key = (name, json.dumps({**defaults, **args}, sort_keys=True))
+                        if key in reads:
+                            raise QueryError("重复查询没有新证据，已停止。")
+                        reads.add(key)
             except QueryError:
+                run.reserved = min(
+                    run.remaining, len(calls) if isinstance(calls, list) else 1
+                )
+                orchestration.validation(
+                    run, calls, "rejected", round((monotonic() - run.started) * 1000)
+                )
                 run.record("model_reply", {"error": "invalid_tool_calls"})
                 raise
+            # 整批先预留尝试次数。审批仍核对派发额度，派发时将预留转换为已执行。
+            run.reserved = len(batch) if extended else 0
+            orchestration.validation(
+                run, calls, "accepted", round((monotonic() - run.started) * 1000)
+            )
             proposals = [
                 args["content"]
                 for name, args in batch.values()
@@ -648,17 +768,26 @@ async def _query(run: Run, question: str, github_token: str | None, review=None)
             ]
             run.record("model_reply", reply)
             messages.append(reply)
+
+        async def execute():
+            nonlocal overview, files
             # 执行次数按工具调用累计。同一条回复中的多个调用各占一次，按 ID 匹配结果。
             for index, (identifier, (name, arguments)) in enumerate(batch.items()):
                 tool = session.tools.get(name)
-                if not tool:
+                if not tool or tool is not turn_available[name]:
                     raise QueryError("所选工具已不可用。")
                 if not tool.read_only:
                     if name == "rerun_job":
                         run.rerun_candidate = ci.candidate(previous, arguments)
                     if name in NOTIFY_NAMES:
                         if name != notice or (
-                            ci_query and name == "send_message" and not previous
+                            ci_query
+                            and name == "send_message"
+                            and (
+                                not previous
+                                or investigate
+                                and not any(p.get("jobs") for p in previous)
+                            )
                         ):
                             raise QueryError("通知请求与原问题不符或缺少 CI 证据。")
                         notifications.prepare(run, name, arguments, previous)
@@ -666,7 +795,9 @@ async def _query(run: Run, question: str, github_token: str | None, review=None)
                         run, tool, arguments, number, identifier
                     )
                     if run.declined:
-                        return "已拒绝本次写入，未执行该步骤。"
+                        return "已拒绝本次写入，未执行该步骤。" + (
+                            ci.facts(previous) if ci_query else ""
+                        )
                     if name in NOTIFY_NAMES:
                         return f"{notifications.STATES[result['delivery']]} · {result['target']} · ID {result['message_id']}"
                     if name == "create_release":
@@ -681,7 +812,6 @@ async def _query(run: Run, question: str, github_token: str | None, review=None)
                                 return None
 
                             def before():
-                                run.remaining -= 1
                                 run.record(
                                     "tool_request",
                                     {"name": "list_run_jobs", "arguments": args},
@@ -715,7 +845,6 @@ async def _query(run: Run, question: str, github_token: str | None, review=None)
                 if tool.read_only:
 
                     def before_call(name=name, arguments=arguments):
-                        run.remaining -= 1
                         run.record(
                             "tool_request", {"name": name, "arguments": arguments}
                         )
@@ -745,11 +874,56 @@ async def _query(run: Run, question: str, github_token: str | None, review=None)
                     }
                 )
 
+        async def clarify():
+            if not (
+                investigate
+                and previous
+                and not run.selected_run
+                and not ci.selected_run(run.target)
+            ):
+                return
+            if not run.remaining:
+                return
+            rows = ci.choices(previous[-1], prompt)
+            if not rows:
+                return
+            if len(rows) == 1:
+                run.selected_run = rows[0]["run_id"]
+            else:
+                if not run.choose_run:
+                    raise QueryError(
+                        "缺少 CI 运行 ID，请从已查到的运行中指定一个再继续。"
+                    )
+                choice = await run.choose_run(run, rows)
+                if choice is None:
+                    run.declined = True
+                    run.record("declined", {"name": "list_run_jobs"})
+                    return "已取消运行选择，保留此前的查询证据。"
+                if type(choice) is not int or choice not in {r["run_id"] for r in rows}:
+                    raise QueryError("所选运行与已核实的候选不符。")
+                run.selected_run = choice
+                run.record("run_selected", {"run_id": choice})
+            messages[0][
+                "content"
+            ] += f" 本任务已绑定运行 {run.selected_run}，仅查这个运行。"
+
+        return await orchestration.dispatch(
+            run,
+            candidates=candidates,
+            select=select,
+            validate=validate,
+            execute=execute,
+            clarify=clarify,
+            conclude=conclude,
+        )
+
 
 def _failure(error: Exception) -> str:
     # AnyIO 可能将 MCP 会话内的异常逐层包装。只有 QueryError 的原文可直接展示。
     if isinstance(error, ExceptionGroup):
         return _failure(error.exceptions[0])
+    if isinstance(error, TimeoutError):
+        raise error
     if isinstance(error, (QueryError, ModelConfigError)):
         return str(error)
     return f"查询失败（{type(error).__name__}），请检查模型配置和 MCP 服务。"
@@ -771,6 +945,8 @@ async def run_query(
     review=None,
     full: bool = False,
     approve_write=None,
+    choose_run=None,
+    on_step: Callable[[Run, str], None] | None = None,
     target: dict | None = None,
 ) -> dict:
     """执行一次查询。调用方可传入提交时的单调时钟读数，将进程启动计入预算。"""
@@ -815,10 +991,16 @@ async def run_query(
         full=full,
         approve_write=approve_write,
     )
+    run.choose_run = choose_run
     run.target = target
     if ci_query or deps_query or release_query or docs_query or notice:
         run.limit += ci.EXTRA_SECONDS
         run.remaining = ci.LIMIT
+    run.initial = run.remaining
+    if on_step:
+        run.progress = lambda _, kind: on_step(run, kind)
+    if run.progress:
+        run.progress(run.task_id, "started")
     worker = asyncio.create_task(_query(run, question, github_token, review))
     try:
         remaining = run.limit - (monotonic() - started)

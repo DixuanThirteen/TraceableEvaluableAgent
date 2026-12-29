@@ -117,3 +117,22 @@ it('never applies stale cancellation errors or progress to a later chat query', 
   second.resolve({ id: 'q2' })
   await next
 })
+
+it('consumes a CI choice once and ignores stale steps across threads', async () => {
+  const state = useQueries()
+  const task = Promise.withResolvers()
+  invoke.mockReturnValueOnce(task.promise).mockResolvedValue(undefined)
+  const pending = state.submit('one', attachment, 'CI')
+  const { onProgress } = invoke.mock.calls[0][1]
+  const budget = { step: 12, remaining: 6, limit: 8, milliseconds: 50000, ticket: 21, choices: [{ run_id: 51954264806 }] }
+  onProgress.onmessage({ task_id: 'a', kind: 'needs_run', budget })
+  await state.decide(true, 9)
+  await state.decide(true, 51954264806)
+  onProgress.onmessage({ task_id: 'b', kind: 'needs_run', budget })
+  onProgress.onmessage({ task_id: 'a', kind: 'needs_run', budget })
+  await state.decide(true, 51954264806)
+  expect(invoke).toHaveBeenCalledTimes(2)
+  expect(invoke).toHaveBeenLastCalledWith('decide_query', { ticket: 21, approve: true, number: 51954264806 })
+  task.resolve({ status: 'succeeded' })
+  await pending
+})

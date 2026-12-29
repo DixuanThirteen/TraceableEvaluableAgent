@@ -360,3 +360,28 @@ it('distinguishes replayed PRs from fresh queries in a resumed chat', async () =
   await chat.open()
   expect(chat.replayCount).toBe(0)
 })
+
+it('uses only the current conversation’s verified PR for a live merge question', async () => {
+  const chat = useChats()
+  const repository = 'demo/repo'
+  const task = { id: 'old', repository, events: [
+    { kind: 'validated', payload: { repository, pr_number: 42 } },
+    { kind: 'tool_result', payload: { files: [{ filename: 'src/app.py' }] } },
+  ] }
+  const threads = [{ id: 'thread', repositories: [repository] }]
+  invoke.mockImplementation(async (cmd) => {
+    if (cmd === 'chat_detail') return [{ prompt: '文件', answer: 'src/app.py', task }]
+    if (cmd === 'ask_llm') return { answer: 'src' }
+    if (cmd === 'query_pr') return { ...task, id: 'fresh', detail: '已合并' }
+    return threads
+  })
+  await chat.refresh()
+  await chat.open('thread')
+  for (const text of ['你好', '刚才的文件在哪个目录', '现在合并了吗']) {
+    chat.draft = text
+    await chat.send()
+  }
+  const calls = invoke.mock.calls.filter(([cmd]) => ['ask_llm', 'query_pr'].includes(cmd))
+  expect(calls.map(([cmd]) => cmd)).toEqual(['ask_llm', 'ask_llm', 'query_pr'])
+  expect(calls[2]![1]).toMatchObject({ threadId: 'thread', prNumber: 42, repository })
+})

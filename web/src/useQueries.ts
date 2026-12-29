@@ -35,6 +35,8 @@ export function useQueries() {
       // 上一轮的通道可能在新查询启动后才送达消息，单看 running 无法区分。
       const onProgress = new Channel<Progress>(message => {
         if (version !== revision || !running.value) return
+        if (progress.value && (message.task_id !== progress.value.task_id ||
+          (message.budget && progress.value.budget && message.budget.step <= progress.value.budget.step))) return
         progress.value = message
         if (message.kind !== 'started') {
           // 进度回看只需步骤和预算。一次性标识和写入正文仅留在当前交互。
@@ -54,7 +56,7 @@ export function useQueries() {
         ...(confirmTools.value ? { confirmTools: true } : {}),
       })
     } finally {
-      if (steps.value.at(-1)?.kind === 'awaiting_confirmation') progress.value = null
+      if (['needs_run', 'needs_number', 'awaiting_confirmation'].includes(steps.value.at(-1)?.kind ?? '')) progress.value = null
       running.value = cancelling.value = responding.value = false
     }
   }
@@ -78,6 +80,8 @@ export function useQueries() {
     const step = progress.value
     const ticket = step?.budget?.ticket
     if (!running.value || cancelling.value || responding.value || ticket == null) return
+    const choices = step?.budget?.choices
+    if (approve && choices && !choices.some(row => row.run_id === number)) return
     const write = step?.budget?.write
     if (edit !== undefined && (!write?.editable || approve || !edit.trim() || edit.length > 32000)) return
     if (write && (approve || edit !== undefined) && (!full.value || performance.now() >= deadline.value)) return

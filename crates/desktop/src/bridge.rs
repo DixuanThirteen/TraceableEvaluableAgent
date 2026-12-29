@@ -30,7 +30,7 @@ pub enum Signal {
     Decide {
         ticket: u64,
         approve: bool,
-        number: Option<i32>,
+        number: Option<u64>,
         edit: Option<String>,
     },
     Cancel,
@@ -70,7 +70,7 @@ pub struct Progress {
     task_id: String,
     kind: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    budget: Option<Budget>,
+    budget: Option<Box<Budget>>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -83,6 +83,8 @@ struct Budget {
     ticket: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     write: Option<WritePreview>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    choices: Option<Vec<Value>>,
 }
 
 #[derive(Serialize, Deserialize)]

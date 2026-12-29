@@ -184,9 +184,10 @@ def settings(database, request):
         elif action != "list":
             raise ValueError
         prefs = db.execute("SELECT * FROM preferences").fetchone()
-        targets = [
-            dict(r) for r in db.execute("SELECT id,label FROM destinations ORDER BY id")
-        ]
+        targets = [dict(r) for r in db.execute("""SELECT d.id,d.label,
+                  (SELECT m.state FROM messages m WHERE m.target_id=d.id AND m.generation=d.generation
+                  AND m.state IN ('accepted','delivered') ORDER BY m.updated DESC LIMIT 1) AS verification
+                  FROM destinations d ORDER BY d.id""")]
         records = [
             dict(r)
             for r in db.execute(

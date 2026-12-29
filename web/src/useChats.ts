@@ -72,7 +72,19 @@ export function useChats(settings?: ModelSettings) {
     if (!repository.value || attachment.value || mixed.value) return null
     return wantsRepositoryQuery(draft.value) ? { repository: repository.value, kind: 'repository', value: '' } : null
   })
-  const withTools = computed(() => !!attachment.value || !!queryTarget.value)
+  // 只有同一会话中唯一、核验过的 PR 才能用作实时追问的附件。
+  const liveFollowup = computed(() => {
+    if (attachment.value || target.value || mixed.value ||
+      !/^(?:这个\s*PR\s*)?(?:现在|目前|最新|刚刚)(?:已经|是否|有)?合并(?:了吗|了么|吗|没|了|没有)?[?？。!！]*$/i.test(draft.value.trim())) return null
+    const numbers = new Set<number>()
+    for (const { task } of turns.value) {
+      if (!task || task.invalidEvidence || task.repository.toLowerCase() !== repository.value.toLowerCase()) continue
+      const number = validatedNumber(task)
+      if (number && task.events.some(e => e.kind === 'tool_result')) numbers.add(number)
+    }
+    return numbers.size === 1 ? { repository: repository.value, number: [...numbers][0]! } : null
+  })
+  const withTools = computed(() => !!attachment.value || !!liveFollowup.value || !!queryTarget.value)
   const selected = computed(() => thinking.value ?? settings?.defaultThinking ?? 'default')
   function conflict(value: Thinking) {
     if (!settings?.activeModel) return ''
@@ -234,6 +246,7 @@ export function useChats(settings?: ModelSettings) {
     submittedModel.value = settings?.activeModel?.model ?? ''
     pending.value = prompt
     error.value = ''
+    if (liveFollowup.value) attachment.value = liveFollowup.value
     const attached = attachment.value ?? (queryTarget.value ? { repository: queryTarget.value.repository, target: queryTarget.value, parentId } : null)
     const submitted = inputRevision
     const modelRevision = settings?.data?.revision
