@@ -56,6 +56,7 @@ COMMIT = {
 @pytest.fixture
 def github(monkeypatch):
     responses = deque()
+    by_path = {}
     requests = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -65,7 +66,9 @@ def github(monkeypatch):
         def do_GET(self):
             requests.append(urlsplit(self.path))
             assert not self.headers.get("Authorization")
-            status, data, more, headers = responses.popleft()
+            status, data, more, headers = by_path.get(
+                requests[-1].path, responses
+            ).popleft()
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
             for key, value in headers.items():
@@ -77,8 +80,10 @@ def github(monkeypatch):
                 data if isinstance(data, bytes) else json.dumps(data).encode()
             )
 
-    def queue(data, status=200, more=False, headers=None):
-        responses.append((status, data, more, headers or {}))
+    def queue(data, status=200, more=False, headers=None, *, path=None):
+        # 并行请求按路径取响应，同一路径的重试仍按入队顺序处理。
+        pending = responses if path is None else by_path.setdefault(path, deque())
+        pending.append((status, data, more, headers or {}))
 
     with HTTPServer(("127.0.0.1", 0), Handler) as server:
         thread = Thread(target=server.serve_forever)
@@ -98,6 +103,7 @@ def github(monkeypatch):
             server.shutdown()
             thread.join()
     assert not responses
+    assert not any(by_path.values())
 
 
 def test_repository_evidence_chain(github):

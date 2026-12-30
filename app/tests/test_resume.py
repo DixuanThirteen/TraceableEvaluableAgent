@@ -545,14 +545,15 @@ def test_more_budget(history, github, monkeypatch, case):
     if case == "batch":
         pair = first()
         pair["tool_calls"].extend(proposal("list_pr_files", pr_number=42)["tool_calls"])
-        q(OVERVIEW)
-        q([])
+        q(OVERVIEW, path=f"/repos/{REPO}/pulls/42")
+        q([], path=f"/repos/{REPO}/pulls/42/files")
         model(
             monkeypatch,
             pair,
             proposal("send_message", target_id="desktop", content="review"),
         )
         t = start(history, "PR #42 · 列出 CI 运行，把摘要发给 desktop", full=True)
+        assert t["status"] == "paused", t["detail"]
         assert t["resume"]["remaining"] == 5
         done = resume(history, t, "decline")
         assert (
