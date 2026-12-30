@@ -22,7 +22,7 @@ export interface TaskSummary {
   repository: string
   question: string
   started_at: string
-  status: 'running' | 'succeeded' | 'failed' | 'timeout' | 'cancelled' | 'interrupted'
+  status: 'paused' | 'running' | 'succeeded' | 'failed' | 'timeout' | 'cancelled' | 'interrupted'
   elapsed_ms: number | null
   detail: string
   execution?: Execution
@@ -39,6 +39,14 @@ export interface QueryEvent {
 export interface Task extends TaskSummary {
   target?: Snapshot
   invalidEvidence?: boolean
+  resume?: {
+    thread: string | null; version: number; interaction: number; deadline: number
+    kind: 'needs_number' | 'needs_run' | 'awaiting_confirmation' | 'write' | 'continue'
+    remaining: number; initial: number; tool: string | null; number: number | null
+    choices?: NonNullable<Progress['budget']>['choices']; full: boolean; field?: string
+  }
+  preview?: NonNullable<Progress['budget']>['write']
+  draft?: string
   events: QueryEvent[]
 }
 
@@ -135,7 +143,7 @@ interface QueryEvidence {
 }
 
 export const statusLabel: Record<TaskSummary['status'], string> = {
-  running: '执行中', succeeded: '成功', failed: '失败',
+  paused: '已暂停 · 可恢复', running: '执行中', succeeded: '成功', failed: '失败',
   timeout: '已超时', cancelled: '已取消', interrupted: '已中断',
 }
 
@@ -161,11 +169,12 @@ export function taskState(task: TaskSummary & { events?: QueryEvent[] }, verifie
   }
   if (task.needs_receipt) label += ' · 待核对回执'
   const result = verified ?? task.events?.some(e => isResult(e, task)) ?? task.has_result
-  const partial = !!result && task.status !== 'running' && (task.status !== 'succeeded' || invalid)
+  const partial = !!result && task.status !== 'running' && task.status !== 'paused' && (task.status !== 'succeeded' || invalid)
   return { label, partial }
 }
 
 export const eventLabel: Record<string, string> = {
+  reconciled: '已核对回执', resumed: '继续原任务', resume_failed: '恢复失败', read_retry: '等待重试',
   rerun_accepted: 'GitHub 已受理重跑，等待新尝试', rerun_running: '新尝试运行中',
   rerun_waiting: '新尝试正在排队或等待', rerun_completed: '新尝试已结束',
   started: '创建任务', validated: '核对查询对象', mcp_ready: '连接 MCP 服务',

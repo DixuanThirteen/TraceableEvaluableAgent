@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Self
 from uuid import uuid4
 
-from . import recovery, storage, threads
+from . import checkpoints, recovery, storage, threads
 from .catalog import QueryError
 from .model_config import redact_text
 from .orchestration import terminal
@@ -150,7 +150,8 @@ class History:
             ).fetchall()
             for task_id, pid, birth, started in running:
                 if recovery.owner_exited(pid, birth, started):
-                    self.finish(task_id, "interrupted", "上次执行意外中断。", None)
+                    checkpoints.recover(self, task_id, pid, birth, started)
+            checkpoints.expire(self)
         except BaseException:
             self._db.close()
             raise
@@ -258,6 +259,8 @@ class History:
         elapsed_ms: int,
         *,
         execution: dict | None = None,
+        checkpoint=None,
+        pause=False,
     ) -> bool:
         # Rust 返回固定字段名。若本地占位密钥恰好是 file，替换键名会破坏 files 等字段。
         _, secret = self._active.get(task_id, (None, None))
@@ -296,10 +299,27 @@ class History:
                     "UPDATE model_executions SET execution = ? WHERE task_id = ?",
                     (_encoded(execution, secret), task_id),
                 )
+            if write.rowcount:
+                if checkpoint:
+                    state = _redact(checkpoint, secret, redact_keys=False)
+                    checkpoints.save(self._db, task_id, state, pause)
+                else:
+                    self._db.execute(
+                        "DELETE FROM checkpoints WHERE task_id=?", (task_id,)
+                    )
+        if write.rowcount and pause:
+            self._active.pop(task_id, None)
         return write.rowcount == 1
 
     def finish(
-        self, task_id: str, status: str, detail: str, elapsed_ms: int | None
+        self,
+        task_id: str,
+        status: str,
+        detail: str,
+        elapsed_ms: int | None,
+        *,
+        locked=False,
+        paused=False,
     ) -> bool:
         """只有首次将运行中任务改为终态时返回 True，后续结果不能覆盖它。"""
         if status not in _TERMINAL:
@@ -309,9 +329,11 @@ class History:
         _, secret = self._active.get(task_id, (None, None))
         with self._db:
             # 所有终态都需在同一写事务内核对回执。迟到回复不能改写任何关联记录。
-            self._db.execute("BEGIN IMMEDIATE")
+            if not locked:
+                self._db.execute("BEGIN IMMEDIATE")
+            source = "paused" if paused else "running"
             if not self._db.execute(
-                "SELECT 1 FROM tasks WHERE id=? AND status='running'", (task_id,)
+                "SELECT 1 FROM tasks WHERE id=? AND status=?", (task_id, source)
             ).fetchone():
                 self._active.pop(task_id, None)
                 return False
@@ -329,10 +351,11 @@ class History:
             detail = recovery.terminal_detail(self._db, task_id, status, detail)
             write = self._db.execute(
                 """UPDATE tasks SET status = ?, detail = ?, elapsed_ms = ?
-                   WHERE id = ? AND status = 'running'""",
-                (status, _redact(detail, secret), elapsed_ms, task_id),
+                   WHERE id = ? AND status = ?""",
+                (status, _redact(detail, secret), elapsed_ms, task_id, source),
             )
             if write.rowcount:
+                self._db.execute("DELETE FROM checkpoints WHERE task_id=?", (task_id,))
                 self._db.execute("DELETE FROM task_owners WHERE task_id=?", (task_id,))
                 # 与终态一次提交。恢复进程也只使用已脱敏内容，已删除的会话不复活。
                 self._db.execute(
@@ -348,6 +371,73 @@ class History:
                 )
         self._active.pop(task_id, None)
         return write.rowcount == 1
+
+    def reconcile(self, task_id):
+        """只核对本机服务已提交的记录，不接收客户端提供的回执或成功标记。"""
+        from . import notifications
+
+        task = self.get(task_id)
+        if not task or not task.get("needs_receipt"):
+            return task
+        actions = [
+            e["payload"] for e in task["events"] if e["kind"] == "write_dispatched"
+        ]
+        if len(actions) != 1 or actions[0].get("name") not in (
+            "send_message",
+            "create_reminder",
+        ):
+            raise QueryError("请按操作 ID 在来源服务中人工核对，禁止重复执行。")
+        audit = actions[0]
+        with notifications.store(self.path) as store:
+            row = store.execute(
+                "SELECT * FROM messages WHERE operation=?", (audit["id"],)
+            ).fetchone()
+            if (
+                not row
+                or row["source_task"] != task_id
+                or row["repository"] != task["repository"]
+                or row["target_id"] != audit["target"]
+            ):
+                raise QueryError("没有匹配的投递记录，请人工核对。")
+            if audit["name"] == "send_message":
+                if (
+                    audit.get("message_digest") != notifications.message_digest(row)
+                    or row["trigger_at"]
+                ):
+                    raise QueryError("通知内容与原操作不符。")
+            elif audit.get("digest") != notifications.digest(row):
+                raise QueryError("提醒与原操作不符。")
+            receipt = dict(
+                audit,
+                type="receipt",
+                status="succeeded",
+                message_id=row["id"],
+                delivery=row["state"],
+                service_receipt=row["receipt"],
+            )
+            if not notifications.valid_receipt(receipt, audit):
+                raise QueryError("尚无可验证的回执，请核对通知中心，禁止重发。")
+        with self._db as db:
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute(
+                "DELETE FROM receipt_holds WHERE task_id=?", (task_id,)
+            ).rowcount:
+                db.execute(
+                    "INSERT INTO events(task_id,kind,payload,elapsed_ms) VALUES (?,'evidence',?,0)",
+                    (task_id, json.dumps(receipt)),
+                )
+                if recovery.needs_receipt(db, task_id):
+                    raise QueryError("回执与任务不一致，仍需人工核对。")
+                db.execute(
+                    "INSERT INTO events(task_id,kind,payload,elapsed_ms) VALUES (?,'reconciled',?,0)",
+                    (
+                        task_id,
+                        json.dumps(
+                            {"id": audit["id"], "delivery": receipt["delivery"]}
+                        ),
+                    ),
+                )
+        return self.get(task_id)
 
     def recent(self, limit: int = 20) -> list[dict]:
         rows = self._db.execute(_TASKS + " ORDER BY tasks.rowid DESC LIMIT ?", (limit,))
@@ -439,7 +529,7 @@ class History:
                WHERE thread_id = ? ORDER BY t.id DESC LIMIT ?""",
             (thread_id, limit),
         )
-        return [
+        result = [
             {
                 "prompt": prompt,
                 "answer": visible_reply(answer),
@@ -451,6 +541,18 @@ class History:
                 rows.fetchall()
             )
         ]
+
+        if limit < 0:
+            for task_id, prompt in self._db.execute(
+                """SELECT p.task_id,p.prompt FROM pending_turns p
+                JOIN tasks t ON t.id=p.task_id WHERE p.thread_id=? AND t.status='paused' ORDER BY t.rowid""",
+                (thread_id,),
+            ):
+                task = self.get(task_id)
+                result.append(
+                    {"prompt": prompt, "answer": task["detail"], "task": task}
+                )
+        return result
 
     def get(self, task_id: str) -> dict | None:
         row = self._db.execute(_TASKS + " WHERE tasks.id = ?", (task_id,)).fetchone()
@@ -472,6 +574,10 @@ class History:
             ],
         }
         # 核验结果仅随本次读取返回，不能将历史中自带的标志当作可信来源。
+        if task["status"] == "paused":
+            state = checkpoints.load(self._db, task_id)
+            if state:
+                task["resume"] = checkpoints.public(state)
         steps = task["events"]
         if (
             steps

@@ -234,7 +234,7 @@ describe('evidenceFor', () => {
 describe('history display', () => {
   it('distinguishes running, successful and unsuccessful tasks', () => {
     expect(statusLabel).toEqual({
-      running: '执行中', succeeded: '成功', failed: '失败',
+      paused: '已暂停 · 可恢复', running: '执行中', succeeded: '成功', failed: '失败',
       timeout: '已超时', cancelled: '已取消', interrupted: '已中断',
     })
     expect(eventLabel.tool_result).toBe('收到查询结果')

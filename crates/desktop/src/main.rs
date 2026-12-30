@@ -147,10 +147,47 @@ async fn query_pr(
     let request = json!({
         "action":"query", "repository":repository, "thread_id":thread_id, "github_token":access.token()?,
         "prompt":question, "question":query, "target":snapshot, "parent_id":parent_id,
-        "interactive":true, "full":full.unwrap_or(false), "confirm_tools":confirm_tools.unwrap_or(false)
+        "interactive":true,"durable":true, "full":full.unwrap_or(false), "confirm_tools":confirm_tools.unwrap_or(false)
     });
     let config = models
         .snapshot_for(&model_revision)?
+        .with_thinking(thinking)?;
+    agent
+        .query(request, config, &queries, started, |progress| {
+            on_progress
+                .send(progress)
+                .map_err(|_| "无法向窗口发送进度。")
+        })
+        .await
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn resume_query(
+    resume: Value,
+    thread_id: String,
+    full: bool,
+    model_revision: Option<String>,
+    thinking: Option<Thinking>,
+    on_progress: Channel<Progress>,
+    queries: State<'_, Queries>,
+    access: State<'_, github::Access>,
+    agent: State<'_, Agent>,
+    models: State<'_, Models>,
+) -> Result<Value, String> {
+    let started = Instant::now();
+    let mut request = json!({"action":"resume","resume":resume,"thread_id":thread_id,
+        "interactive":true,"full":full});
+    if matches!(
+        request["resume"]["decision"].as_str(),
+        Some("decline" | "cancel")
+    ) {
+        request["interactive"] = json!(false);
+        return agent.read(request).await;
+    }
+    request["github_token"] = json!(access.token()?);
+    let config = models
+        .snapshot_for(model_revision.as_deref().ok_or("请先设置模型。")?)?
         .with_thinking(thinking)?;
     agent
         .query(request, config, &queries, started, |progress| {
@@ -214,6 +251,11 @@ async fn tool_catalog(agent: State<'_, Agent>, full: bool) -> Result<Value, Stri
 #[tauri::command]
 async fn query_history(agent: State<'_, Agent>) -> Result<Value, String> {
     agent.read(json!({"action":"history"})).await
+}
+
+#[tauri::command]
+async fn reconcile_receipt(agent: State<'_, Agent>, id: String) -> Result<Value, String> {
+    agent.read(json!({"action":"reconcile","id":id})).await
 }
 
 #[tauri::command]
@@ -349,6 +391,7 @@ fn main() {
             change_thread,
             chat_detail,
             query_pr,
+            resume_query,
             cancel_query,
             decide_query,
             local_data::save_changelog,
@@ -357,6 +400,7 @@ fn main() {
             tool_catalog,
             query_history,
             query_detail,
+            reconcile_receipt,
             list_pull_requests,
             get_pull_request,
             open_pr

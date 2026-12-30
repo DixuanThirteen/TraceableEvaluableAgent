@@ -17,13 +17,13 @@ const toolSteps = new Set(['needs_number', 'needs_run', 'run_selected', 'awaitin
 export function executionPath(events: readonly (Progress | QueryEvent)[], target?: string) {
   let calls = 0
   let hasResults = false
-  let pendingTool = false
+  let pendingTools = 0
   const rows = events.map((event, index) => {
     const { kind } = event
     const payload = 'payload' in event ? event.payload : undefined
     const name = 'budget' in event ? event.budget?.tool : payload?.name
     const tool = typeof name === 'string' ? name : ''
-    const isTool = toolSteps.has(kind) || (kind === 'error' && pendingTool)
+    const isTool = toolSteps.has(kind) || (kind === 'error' && pendingTools > 0)
     let label = eventLabel[kind] ?? kind
     switch (kind) {
       case 'validated': label = '已核对' + (target ? ' ' + target : '查询对象'); break
@@ -38,17 +38,20 @@ export function executionPath(events: readonly (Progress | QueryEvent)[], target
       case 'tool_request':
       case 'write_dispatched':
         calls++
-        pendingTool = true
+        pendingTools++
         if (Object.hasOwn(toolLabels, tool)) label = toolLabels[tool]
+        break
+      case 'read_retry':
+        pendingTools = Math.max(0, pendingTools - 1)
         break
       case 'tool_result':
       case 'evidence':
         // 部分早期记录只包含返回值。单独的证据条目不一定对应工具调用。
-        if (kind === 'tool_result' && !pendingTool) calls++
+        if (kind === 'tool_result' && !pendingTools) calls++
         hasResults = true
-        pendingTool = false
+        pendingTools = Math.max(0, pendingTools - 1)
         break
-      case 'error': if (pendingTool) label = '工具调用出错'; break
+      case 'error': if (pendingTools) label = '工具调用出错'; break
     }
     return {
       index, label, group: isTool ? 'tools' as const : 'thought' as const,

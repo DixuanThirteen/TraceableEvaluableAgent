@@ -1,6 +1,6 @@
 import { beforeEach, expect, it, vi } from 'vitest'
 import { useQueries } from '../src/useQueries'
-import type { Progress } from '../src/query'
+import type { Progress, Task } from '../src/query'
 
 const invoke = vi.hoisted(() => vi.fn())
 vi.mock('@tauri-apps/api/core', () => ({
@@ -135,4 +135,34 @@ it('consumes a CI choice once and ignores stale steps across threads', async () 
   expect(invoke).toHaveBeenLastCalledWith('decide_query', { ticket: 21, approve: true, number: 51954264806 })
   task.resolve({ status: 'succeeded' })
   await pending
+})
+
+it('binds a continuation to its original thread and ignores duplicate or stale progress', async () => {
+  const q = useQueries()
+  const pending = Promise.withResolvers<Task>()
+  invoke.mockReturnValueOnce(pending.promise)
+  const task = { id: 'same', status: 'paused', resume: { thread: 'original', version: 3, interaction: 2 } } as Task
+  const done = q.resume(task, 'continue', 123)
+  await expect(q.resume(task, 'continue', 124)).rejects.toThrow()
+  expect(invoke).toHaveBeenCalledTimes(1)
+  const [command, args] = invoke.mock.calls[0]
+  expect(command).toBe('resume_query')
+  expect(args.threadId).toBe('original')
+  expect(args.resume).toMatchObject({ id: 'same', version: 3, interaction: 2, number: 123 })
+  args.onProgress.onmessage({ task_id: 'wrong', kind: 'started' })
+  expect(q.progress.value).toBeNull()
+  pending.resolve({ ...task, status: 'succeeded' })
+  expect((await done).status).toBe('succeeded')
+  args.onProgress.onmessage({ task_id: 'same', kind: 'started' })
+  expect(q.progress.value).toBeNull()
+  expect(q.running.value).toBe(false)
+})
+
+it('allows a paused write to be declined without restoring full permissions', async () => {
+  const q = useQueries()
+  const task = { id: 'same', status: 'paused', resume: { thread: 'original', full: true, version: 1, interaction: 1 } } as Task
+  await expect(q.resume(task, 'approve')).rejects.toThrow()
+  expect(invoke).not.toHaveBeenCalled()
+  await q.resume(task, 'decline')
+  expect(invoke.mock.calls[0][1].resume.decision).toBe('decline')
 })

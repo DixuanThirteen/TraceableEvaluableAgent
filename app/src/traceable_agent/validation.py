@@ -781,11 +781,50 @@ def history_results(
     repository: str, question: str, events, *, status: str
 ) -> list[dict]:
     """只接受能与原问题、校验步骤和对应工具请求逐项配对的历史结果。"""
-    events = [
-        (kind, payload)
-        for kind, payload in events
-        if kind in ("validated", "tool_request", "tool_result")
-    ]
+    # 同轮独立 PR 请求可乱序完成。按唯一的结果类型还原请求对，随后仍执行
+    # 原有的仓库、编号、参数、来源与结果校验。未决读取不能视为成功。
+    verified = []
+    parallel = {}
+    for kind, payload in events:
+        if (
+            kind == "tool_request"
+            and isinstance(payload, dict)
+            and payload.get("parallel") is True
+        ):
+            name = payload.get("name")
+            if (
+                not isinstance(name, str)
+                or name not in TOOL_RESULTS
+                or name in parallel
+            ):
+                raise ValueError("并行读取声明无效。")
+            parallel[name] = payload
+        elif kind == "tool_result" and parallel:
+            matches = [
+                n
+                for n in parallel
+                if isinstance(payload, dict) and TOOL_RESULTS[n] in payload
+            ]
+            if len(matches) != 1:
+                raise ValueError("并行读取结果无法匹配。")
+            verified.append(("tool_request", parallel.pop(matches[0])))
+            verified.append((kind, payload))
+        elif kind == "read_retry" and parallel:
+            if (
+                not isinstance(payload, dict)
+                or not isinstance(payload.get("name"), str)
+                or not parallel.pop(payload["name"], None)
+            ):
+                raise ValueError("重试缺少对应请求。")
+        elif kind == "read_retry" and verified and verified[-1][0] == "tool_request":
+            verified.pop()
+        elif kind in ("validated", "tool_request", "tool_result"):
+            if parallel:
+                raise ValueError("上一批读取尚未完成。")
+            verified.append((kind, payload))
+    if parallel and status in ("paused", "succeeded"):
+        raise ValueError("并行读取缺少结果。")
+    events = verified
     if (
         events
         and events[0][0] == "validated"

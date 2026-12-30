@@ -306,6 +306,41 @@ export function useChats(settings?: ModelSettings) {
     }
   }
 
+  async function resume(task: Task, decision: string, number?: number, body?: string) {
+    if (busy.value || task.resume?.thread !== id.value || !turns.value.some(t => t.task?.id === task.id && t.task.resume?.version === task.resume?.version)) return
+    pending.value = '继续原任务'
+    error.value = ''
+    try {
+      const next = await pr.resume(task, decision, number, body, thinking.value, settings?.data?.revision)
+      if (next.id !== task.id) throw new Error('返回的任务与原任务不一致。')
+      turns.value = turns.value.map(t => t.task?.id === task.id ? { ...t, task: next, answer: next.detail } : t)
+      void refresh()
+    } catch (reason) {
+      error.value = String(reason)
+      // 竞争失败或通信中断后只读取最新状态，不再次提交答复。
+      try {
+        const next = await invoke<Task>('query_detail', { id: task.id })
+        if (next.id === task.id) turns.value = turns.value.map(t => t.task?.id === task.id ? { ...t, task: next, answer: next.detail } : t)
+      } catch { /* 保留原错误 */ }
+    } finally {
+      pending.value = ''
+    }
+  }
+
+  async function reconcile(task: Task) {
+    if (busy.value || !task.needs_receipt) return
+    changing.value = true
+    error.value = ''
+    try {
+      const next = await invoke<Task>('reconcile_receipt', { id: task.id })
+      if (next.id === task.id) turns.value = turns.value.map(t => t.task?.id === task.id ? { ...t, task: next } : t)
+    } catch (reason) {
+      error.value = String(reason)
+    } finally {
+      changing.value = false
+    }
+  }
+
   async function useDefault() {
     if (busy.value || !canUseDefault.value) return
     const retry = retryable.value
@@ -327,7 +362,7 @@ export function useChats(settings?: ModelSettings) {
     repository, withTools, selectedThread, mixed, willFork, bind, change, changing, requery, editDraft, target, keyword, drafts, positions, unsent,
     id, threads, turns, replayCount, draft, attachment, pending, busy, loading, error, listError, phase,
     thinking, resetThinking: () => overrides.clear(), preflight, canUseDefault, retryable, useDefault,
-    running: pr.running, cancelling: pr.cancelling, cancel, refresh, open, send, forget,
+    running: pr.running, cancelling: pr.cancelling, cancel, refresh, open, send, resume, reconcile, forget,
     progress: pr.progress, steps: pr.steps, deadline: pr.deadline, full: pr.full, confirmTools: pr.confirmTools, submittedModel,
     responding: pr.responding, decide: pr.decide,
   })

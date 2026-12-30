@@ -39,6 +39,8 @@ export function guidance(reason: string) {
 }
 
 export function checksFor(task: Task, evidence: Evidence, hasFacts: boolean, newer: boolean) {
+  if (task.status === 'paused') return ['已保存当前进度，继续时将复核对象、权限和剩余预算。']
+  if (task.events.some(e => e.kind === 'reconciled') && !task.needs_receipt) return ['回执已核对，保留原任务终态。请以补录的回执为准。']
   if (task.needs_receipt) return ['外部操作结果不明，请先核对回执，禁止重复执行。']
   const notes: string[] = []
   const last = task.events.at(-1)

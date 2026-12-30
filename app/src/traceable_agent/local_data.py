@@ -86,7 +86,7 @@ def _candidates(db, path, category, days):
         """
         WITH RECURSIVE keep(id) AS (
             SELECT t.id FROM tasks t LEFT JOIN experiment_tasks x ON x.task_id=t.id
-            WHERE t.status='running' OR (x.task_id IS NOT NULL) != ?1
+            WHERE t.status IN ('running','paused') OR (x.task_id IS NOT NULL) != ?1
               OR (?2 IS NOT NULL AND coalesce(julianday(t.started_at)>=julianday(?2),1))
               OR t.id IN (SELECT task_id FROM receipt_holds)
             UNION SELECT task_id FROM chat_turns WHERE task_id IS NOT NULL

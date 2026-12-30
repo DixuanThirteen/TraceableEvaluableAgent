@@ -11,6 +11,7 @@ interface Entry {
 interface Module { id: string; module: string; tools: Entry[]; issues: string[] }
 const full = defineModel<boolean>('full', { required: true })
 defineProps<{ busy: boolean }>()
+const emit = defineEmits<{ open: [id: string] }>()
 const icons: Record<string, typeof Wrench> = {
   get_pr_overview: GitPullRequest, list_pr_files: Files, list_pr_comments: MessageSquare,
 }
@@ -62,7 +63,7 @@ function close() {
       </div>
       <button class="icon-button trailing" aria-label="关闭" @click="close"><X :size="18" /></button>
     </header>
-    <QueryHistory v-if="history" />
+    <QueryHistory v-if="history" @open="id => { close(); emit('open', id) }" />
     <template v-else>
       <div class="controls">
         <div class="switcher" role="group" aria-label="运行模式">

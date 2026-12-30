@@ -10,6 +10,7 @@ import { hasRecentEvidence, targetLabel, turnMode } from '../threads'
 import QueryResult from './QueryResult.vue'
 import AnswerText from './AnswerText.vue'
 import MessageIndex from './MessageIndex.vue'
+import ResumeTask from './ResumeTask.vue'
 import TaskProgress from './TaskProgress.vue'
 import ThinkingPicker from './ThinkingPicker.vue'
 import ExecutionDetails from './ExecutionDetails.vue'
@@ -138,7 +139,9 @@ function handleEnter(event: KeyboardEvent) {
           </article>
           <QueryResult v-if="turn.task" :task="turn.task" :key="turn.task.id" :replay="index < chat.replayCount"
             :newer="superseded.has(turn.task.id)" compact>
-            <template v-if="!readOnly && !turn.task.needs_receipt && (turn.task.target || validatedNumber(turn.task)) && !chat.mixed">
+            <button v-if="!readOnly && turn.task.needs_receipt" class="secondary" :disabled="chat.busy"
+              @click="chat.reconcile(turn.task)">核对回执</button>
+            <template v-if="!readOnly && !turn.task.resume && !turn.task.needs_receipt && !turn.task.events.some(e => e.kind === 'write_dispatched') && (turn.task.target || validatedNumber(turn.task)) && !chat.mixed">
               <button v-if="validatedNumber(turn.task)" class="secondary trailing reuse-pr" :disabled="chat.busy" title="将此 PR 添加到输入框，换个问题" @click="reuse(turn.task)">
                 <Plus :size="14" />再查此 PR
               </button>
@@ -147,6 +150,8 @@ function handleEnter(event: KeyboardEvent) {
             </template>
           </QueryResult>
           <article v-else class="message message--assistant"><AnswerText :text="turn.answer" /></article>
+          <ResumeTask v-if="!readOnly && turn.task?.resume" :key="turn.task.id + ':' + turn.task.resume.version"
+            :task="turn.task" :chat="chat" />
           <ExecutionDetails v-if="!turn.task && turn.execution" :execution="turn.execution" />
         </template>
         <template v-if="chat.pending">

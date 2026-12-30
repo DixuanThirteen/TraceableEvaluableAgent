@@ -5,6 +5,7 @@ import { formatTime, taskState } from '../query'
 import { useQueryHistory } from '../useQueryHistory'
 import QueryResult from './QueryResult.vue'
 
+const emit = defineEmits<{ open: [id: string] }>()
 const { records, selected, id, loading, error, load, back } = useQueryHistory()
 const returnButton = useTemplateRef('returnButton')
 let previous: HTMLButtonElement | null = null
@@ -35,6 +36,8 @@ onMounted(() => load())
     <p v-if="loading" class="notice" role="status">正在读取本机记录…请稍候，也可关闭窗口继续聊天。</p>
     <p v-else-if="error" class="error-text" role="alert">{{ error }} 请点击刷新重试。</p>
     <div v-else-if="selected" class="archive-body">
+      <button v-if="selected.resume?.thread" class="primary" @click="emit('open', selected.resume.thread)">回到原会话继续或停止</button>
+      <p v-else-if="selected.resume">请在命令行使用 resume {{ selected.id }} 继续。</p>
       <QueryResult :key="selected.id" :task="selected" :replay="selected.status !== 'running'"
         :newer="records.some(record => record.parent_id === selected?.id && record.status === 'succeeded')" />
     </div>

@@ -272,6 +272,12 @@ def body(args):
     return "\n".join(s for s in (args["content"], args["evidence"]) if s)
 
 
+def message_digest(args):
+    return hashlib.sha256(
+        json.dumps([args["generation"], args["content"], args["evidence"]]).encode()
+    ).hexdigest()
+
+
 def digest(args):
     fields = [
         "repository",

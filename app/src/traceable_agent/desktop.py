@@ -158,8 +158,11 @@ async def _query(history, request, started, stream, config):
     try:
         return await run_query(
             history,
-            request["repository"],
-            request["question"],
+            request.get("repository", ""),
+            request.get("question", ""),
+            durable=request.get("durable") is True,
+            resume=request.get("resume"),
+            confirm_tools=request.get("confirm_tools") is True,
             started=started,
             on_step=progress,
             config=config,
@@ -203,11 +206,19 @@ def _dispatch(history, request, started, stream):
         )
     if action == "conversation" and isinstance(request.get("id"), str):
         return history.conversation(request["id"])
+    if action == "reconcile":
+        return history.reconcile(request["id"])
     if action == "history":
         return history.recent(50)
     if action == "show" and isinstance(request.get("id"), str):
         return history.get(request["id"])
-    if action == "query" and isinstance(request.get("question"), str):
+    if action == "resume" and not isinstance(request.get("resume"), dict):
+        raise ValueError
+    if (
+        action == "resume"
+        or action == "query"
+        and isinstance(request.get("question"), str)
+    ):
         elapsed = request.get("elapsed_ms", 0)
         if type(elapsed) is not int or elapsed < 0:
             raise ValueError
@@ -219,7 +230,11 @@ def _dispatch(history, request, started, stream):
                 raise ValueError
             started = min(started, monotonic() - (time() - submitted / 1000))
         config = resolve_model_config(request) if "model_config" in request else None
-        if request.get("thread_id") and not isinstance(request.get("prompt"), str):
+        if (
+            action != "resume"
+            and request.get("thread_id")
+            and not isinstance(request.get("prompt"), str)
+        ):
             raise ValueError
         return asyncio.run(_query(history, request, started, stream, config))
     raise ValueError
