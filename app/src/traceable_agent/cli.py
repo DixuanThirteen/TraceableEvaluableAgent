@@ -6,11 +6,10 @@ import json
 import os
 import sqlite3
 import sys
-from contextlib import suppress
 from pathlib import Path
-from threading import Thread
 from time import monotonic
 
+from .catalog import QueryError
 from .history import DEFAULT_DATABASE, History
 
 
@@ -26,6 +25,10 @@ def _parser() -> argparse.ArgumentParser:
         help="SQLite 文件，默认为项目下的 data/local/history.sqlite3",
     )
     commands = parser.add_subparsers(dest="command", required=True)
+    resume = commands.add_parser("resume", help="继续指定的命令行任务")
+    resume.add_argument("id")
+    resume.add_argument("--full", action="store_true")
+    resume.add_argument("--cancel", action="store_true")
     query = commands.add_parser("query", help="在线查询 PR、GitHub Actions 或发布版本")
     query.add_argument(
         "--full", action="store_true", help="完整模式，每项写入仍须在终端单独批准"
@@ -47,6 +50,10 @@ def _parser() -> argparse.ArgumentParser:
     experiment.add_argument("--thinking", help="本批次的思考方式，省略时使用模型默认值")
     experiment.add_argument("questions", nargs="+", help="每项问题须指定一个 PR 编号")
     commands.add_parser("history", help="列出最近 20 条任务")
+    reconcile = commands.add_parser(
+        "reconcile", help="从本机通知服务核对待确认回执，不重发"
+    )
+    reconcile.add_argument("id")
     show = commands.add_parser("show", help="按任务 ID 查看完整记录（JSON）")
     show.add_argument("id")
     return parser
@@ -186,88 +193,57 @@ def _display(task: dict):
             render(result[key])
 
 
-async def _ask(run, audit, lines):
-    run.record("awaiting_confirmation", audit)
-    if not sys.stdin.isatty() or not sys.stdout.isatty():
-        return False
-    for line in lines:
-        _line(line)
-    print("输入 allow 允许本次，其他输入拒绝", flush=True)
-    return await _read_decision() == "allow"
+def _continue(history, task, full, token):
+    from .agent import run_query
 
-
-async def _choose_run(run, rows):
-    run.record("needs_run", {"name": "list_run_jobs", "choices": rows})
-    for r in rows:
+    while task and task["status"] == "paused":
+        info = task["resume"]
+        if not sys.stdin.isatty() or not sys.stdout.isatty():
+            print("请在交互终端执行 resume", task["id"])
+            break
+        reply = {k: info[k] for k in ("version", "interaction")}
+        reply.update(id=task["id"], decision="continue")
         _line(
-            " · ".join(
-                str(r.get(k) or "未知")
-                for k in (
-                    "run_id",
-                    "workflow",
-                    "branch",
-                    "updated_at",
-                    "status",
-                    "conclusion",
-                )
-            )
+            f"{task['id']} · {task['repository']} · {task['detail']} · 剩余 {info['remaining']} 次"
         )
-    print("输入一个 CI 运行 ID，留空取消", flush=True)
-    answer = await _read_decision()
-    if not answer:
-        return None
-    return (
-        int(answer)
-        if answer.isascii() and answer.isdigit() and len(answer) <= 16
-        else False
-    )
-
-
-async def _read_decision():
-    loop = asyncio.get_running_loop()
-    future = loop.create_future()
-
-    def read():
-        try:
-            approved = sys.stdin.readline().strip()
-        except (ValueError, OSError):
-            approved = ""
-        with suppress(RuntimeError):
-            loop.call_soon_threadsafe(
-                lambda: None if future.done() else future.set_result(approved)
-            )
-
-    # 任务超时后不等待阻塞在终端上的读取线程。
-    Thread(target=read, daemon=True).start()
-    return await future
-
-
-async def _approve_write(run, audit, preview):
-    return await _ask(
-        run,
-        audit,
-        [
-            "写入审批 · " + audit["name"],
-            "原因 · " + preview["reason"],
-            "目标 · " + preview["target"],
-            "最终内容 · " + json.dumps(preview["content"], ensure_ascii=False),
-            "影响 · " + preview["impact"],
-        ],
-    )
-
-
-async def _review(run, name, number, missing):
-    audit = {"name": name, "pr_number": number}
-    ok = await _ask(
-        run,
-        audit,
-        [
-            f"只读查询 · {name} · {run.history.repository_for(run.task_id)}"
-            + (f"#{number}" if number else "")
-        ],
-    )
-    run.record("confirmed" if ok else "declined", audit)
-    return ok
+        if info["kind"] == "write":
+            if not full:
+                print("请在完整模式下使用 resume --full 重新核对。")
+                break
+            if not task.get("preview"):
+                reply["decision"] = "preview"
+                if info["field"]:
+                    reply["draft"] = input("请重新提供正文用于预览，留空停止：")
+                    if not reply["draft"].strip():
+                        reply["decision"] = "cancel"
+            else:
+                for value in task["preview"].values():
+                    _line(str(value))
+                reply["draft"] = task.get("draft")
+                reply["decision"] = (
+                    "approve"
+                    if input("输入 allow 允许本次，其他输入拒绝：") == "allow"
+                    else "decline"
+                )
+        elif info["kind"] in ("needs_run", "needs_number"):
+            for row in info["choices"] or []:
+                _line(json.dumps(row, ensure_ascii=False))
+            number = input("输入编号，留空拒绝：").strip()
+            if number.isascii() and number.isdigit() and len(number) <= 16:
+                reply["number"] = int(number)
+            elif number:
+                continue
+            else:
+                reply["decision"] = "decline"
+        elif (
+            input(f"{info['tool'] or '继续'} · 输入 allow 允许本次，其他输入拒绝：")
+            != "allow"
+        ):
+            reply["decision"] = "decline"
+        task = asyncio.run(
+            run_query(history, "", "", resume=reply, full=full, github_token=token)
+        )
+    return task
 
 
 def main() -> int:
@@ -292,8 +268,12 @@ def main() -> int:
                         task["repository"],
                         _safe_text(task["question"]),
                     )
-            elif args.command == "show":
-                task = history.get(args.id)
+            elif args.command in ("show", "reconcile"):
+                task = (
+                    history.reconcile(args.id)
+                    if args.command == "reconcile"
+                    else history.get(args.id)
+                )
                 if not task:
                     print("找不到该任务。", file=sys.stderr)
                     return 1
@@ -311,46 +291,56 @@ def main() -> int:
                 from .agent import run_query
                 from .ci import requested
 
-                target = None
-                if args.run is not None:
-                    target = {"repository": args.repo, "kind": "run", "value": args.run}
-                elif requested(args.question, None) or deps.requested(
-                    args.question, None
-                ):
-                    from .validation import extract_pr
-
-                    try:
-                        extract_pr(args.question, args.repo)
-                    except ValueError:
+                if args.command == "resume":
+                    task = history.get(args.id)
+                    if not task or not task.get("resume") or task["resume"]["thread"]:
+                        raise ValueError("没有可继续的命令行任务。")
+                    if args.cancel:
+                        reply = dict(task["resume"], id=args.id, decision="cancel")
+                        task = asyncio.run(run_query(history, "", "", resume=reply))
+                else:
+                    target = None
+                    if args.run is not None:
                         target = {
                             "repository": args.repo,
-                            "kind": "repository",
-                            "value": "",
+                            "kind": "run",
+                            "value": args.run,
                         }
-                task = asyncio.run(
-                    run_query(
-                        history,
-                        args.repo,
-                        args.question,
-                        started=started,
-                        full=args.full,
-                        target=target,
-                        github_token=(
-                            os.getenv("TRACEABLE_GITHUB_TOKEN")
-                            if requested(args.question, target)
-                            or deps.requested(args.question, target)
-                            or release.requested(args.question, target)
-                            or knowledge.requested(args.question, target)
-                            else None
-                        ),
-                        approve_write=_approve_write,
-                        choose_run=(
-                            _choose_run
-                            if sys.stdin.isatty() and sys.stdout.isatty()
-                            else None
-                        ),
-                        review=_review if args.confirm_tools else None,
+                    elif requested(args.question, None) or deps.requested(
+                        args.question, None
+                    ):
+                        from .validation import extract_pr
+
+                        try:
+                            extract_pr(args.question, args.repo)
+                        except ValueError:
+                            target = {
+                                "repository": args.repo,
+                                "kind": "repository",
+                                "value": "",
+                            }
+                    task = asyncio.run(
+                        run_query(
+                            history,
+                            args.repo,
+                            args.question,
+                            started=started,
+                            full=args.full,
+                            target=target,
+                            github_token=(
+                                os.getenv("TRACEABLE_GITHUB_TOKEN")
+                                if requested(args.question, target)
+                                or deps.requested(args.question, target)
+                                or release.requested(args.question, target)
+                                or knowledge.requested(args.question, target)
+                                else None
+                            ),
+                            durable=True,
+                            confirm_tools=args.confirm_tools,
+                        )
                     )
+                task = _continue(
+                    history, task, args.full, os.getenv("TRACEABLE_GITHUB_TOKEN")
                 )
                 if task["status"] == "succeeded" and any(
                     e["kind"] == "evidence"
@@ -368,7 +358,7 @@ def main() -> int:
     except (sqlite3.Error, OSError) as error:
         print(f"无法访问本地执行记录：{error}", file=sys.stderr)
         return 1
-    except ValueError as error:
+    except (ValueError, QueryError, EOFError) as error:
         print(str(error), file=sys.stderr)
         return 2
     return 0

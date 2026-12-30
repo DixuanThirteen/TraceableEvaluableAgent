@@ -205,6 +205,8 @@ async def execute_write(
     if notifying:
         preview = notifications.preview(run.history.path, tool, arguments)
         audit.update(source_task=arguments["source_task"])
+        if tool.name == "send_message":
+            audit["message_digest"] = notifications.message_digest(arguments)
         if tool.name == "cancel_reminder":
             audit.update(reminder_id=arguments["reminder_id"])
         elif tool.name == "create_reminder":
@@ -224,6 +226,10 @@ async def execute_write(
             create_tag=arguments["create_tag"],
         )
         preview = release.preview(arguments)
+    if getattr(run, "durable", False):
+        from .checkpoints import digest
+
+        run.binding = digest([op.name, op.arguments, op.permission])
     while True:
         decision = await run.approve_write(run, audit.copy(), preview)
         if not publishing or not isinstance(decision, dict) or "edit" not in decision:
@@ -238,7 +244,18 @@ async def execute_write(
         run.record("declined", audit)
         run.declined = True
         return None
-    run.record("confirmed", audit)
+    if getattr(run, "durable", False):
+        boundary = run.saved.copy()
+        boundary.pop("previous", None)
+        boundary.update(
+            used=monotonic() - run.started,
+            since=time(),
+            waited=run.waited,
+            recovered=True,
+        )
+        run.record("confirmed", audit, checkpoint=boundary)
+    else:
+        run.record("confirmed", audit)
     await registry.recheck(tool)
     if check() != op:
         raise QueryError("目标、内容或权限已变化，本次批准已失效。")

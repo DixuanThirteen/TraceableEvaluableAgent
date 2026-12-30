@@ -5,10 +5,10 @@ import hashlib
 import json
 import re
 from collections.abc import Callable
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from time import monotonic
 
-from . import ci, deps, knowledge, notifications, orchestration, release
+from . import checkpoints, ci, deps, knowledge, notifications, orchestration, release
 from .approval import validate_write
 from .catalog import (
     CI_NAMES,
@@ -20,7 +20,7 @@ from .catalog import (
 )
 from .history import History
 from .model_config import ModelConfig, ModelConfigError, resolve_model_config
-from .replies import NO_REPLY, visible_reply
+from .replies import NO_REPLY, public_message, visible_reply
 from .services import QueryError, call_tool, complete, connect, start_call
 from .validation import (
     TOOL_RESULTS,
@@ -89,6 +89,7 @@ class Run:
         experiment: bool = False,
         full: bool = False,
         approve_write=None,
+        restored=None,
     ):
         self.history = history
         self.started = self.last = started
@@ -115,6 +116,33 @@ class Run:
         self.execution = None
         if self.config:
             self.execution = {**self.config.metadata(), "calls": []}
+        self.durable = False
+        self.preview = self.draft = self.saved = self.answer = self.retry_deadline = (
+            None
+        )
+        self.waited = 0
+        self.version = 0
+        self.confirm_tools = False
+        if restored:
+            task, self.saved = restored
+            self.task_id = task["id"]
+            self.execution = {**task["execution"], "trace": task["trace"]}
+            for key in (
+                "selected",
+                "initial",
+                "limit",
+                "remaining",
+                "reserved",
+                "round",
+                "version",
+                "waited",
+            ):
+                setattr(
+                    self, "selected_run" if key == "selected" else key, self.saved[key]
+                )
+            self.wait_version = self.saved["interaction"]
+            self.started -= self.saved["used"]
+            return
         self.task_id = history.start(
             repository,
             question,
@@ -134,31 +162,52 @@ class Run:
                 "config_version": hashlib.sha256(public_config.encode()).hexdigest()[
                     :16
                 ],
-                "template": "0.3.0",
+                "template": "0.3.1",
                 "events": [],
             }
 
-    def record(self, kind: str, payload: dict):
+    def record(self, kind: str, payload: dict, *, checkpoint=None, pause=False):
         now = monotonic()
         if now - self.started >= self.limit:
             raise TimeoutError
         elapsed = round((now - self.last) * 1000)
         # 事件入库后才通知界面。若其他连接已结束任务，停止处理迟到的结果。
         execution = self.execution
+        before = self.remaining, self.reserved, self.wait_version, self.active_tool
         if kind in ("tool_request", "write_dispatched"):
             if not self.remaining:
                 raise QueryError("已达到工具执行上限。")
             self.remaining -= 1
             if self.reserved:
                 self.reserved -= 1
+        # 同一执行对象还会用于记录错误。事务回滚时不能把未提交的事件带入下一次写入。
         if execution:
-            orchestration.record(
-                self, kind, payload, round((now - self.started) * 1000)
-            )
-        if not self.history.event(
-            self.task_id, kind, payload, elapsed, execution=execution
-        ):
-            raise asyncio.CancelledError
+            trace = execution["trace"]
+            execution["trace"] = {**trace, "events": trace["events"].copy()}
+        try:
+            if execution:
+                orchestration.record(
+                    self, kind, payload, round((now - self.started) * 1000)
+                )
+            if checkpoint and execution:
+                execution["trace"]["events"][-1].update(
+                    version_id=checkpoint["version"], wait_ms=round(self.waited * 1000)
+                )
+            if not self.history.event(
+                self.task_id,
+                kind,
+                payload,
+                elapsed,
+                execution=execution,
+                checkpoint=checkpoint,
+                pause=pause,
+            ):
+                raise asyncio.CancelledError
+        except (Exception, asyncio.CancelledError):
+            if execution:
+                execution["trace"] = trace
+            self.remaining, self.reserved, self.wait_version, self.active_tool = before
+            raise
         self.last = now
         if self.progress:
             self.progress(self.task_id, kind)
@@ -326,6 +375,104 @@ def _query_types(prompt, target, repository):
     return ci_query, deps_query, not ci_query and not deps_query
 
 
+async def _choose(run, rows):
+    if run.answer and run.saved["kind"] == "needs_run":
+        number = run.answer["number"]
+        run.answer = None
+        return number
+    checkpoints.pause(run, "needs_run", {"name": "list_run_jobs", "choices": rows})
+
+
+async def _review(run, name, number, missing):
+    if not missing and not run.confirm_tools:
+        return True
+    kind = "needs_number" if missing else "awaiting_confirmation"
+    audit = {"name": name, "pr_number": number}
+    if run.answer and run.saved["kind"] == kind and run.saved["audit"] == audit:
+        run.answer = None
+        run.record("confirmed", audit)
+        return True
+    checkpoints.pause(run, kind, audit)
+
+
+async def _approve(run, audit, preview):
+    if run.answer and run.saved["kind"] == "write":
+        same = (
+            run.saved["binding"] == run.binding
+            and run.saved["preview"] == checkpoints.digest(preview)
+            and run.saved["audit"] == audit
+        )
+        if run.answer["decision"] == "approve":
+            if not same:
+                raise QueryError("预览内容或目标已变化，批准失效。")
+            return True
+        if not same:
+            if run.remaining <= run.reserved:
+                raise QueryError("修改后的操作已超出尝试上限。")
+            run.remaining -= 1
+        run.retry_deadline = run.saved["deadline"]
+    checkpoints.pause(run, "write", audit, preview)
+
+
+def retry_delay(message, index):
+    if "HTTP 429" in message or "HTTP 403" in message:
+        delay = re.search(r"至少等待 (\d+) 秒", message)
+        reset = re.search(r"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)（北京时间", message)
+        if not reset and not delay:
+            return None
+        wait = max(2**index, int(delay[1]) if delay else 0)
+        if reset:
+            try:
+                stamp = datetime.fromisoformat(reset[1]).replace(
+                    tzinfo=timezone(timedelta(hours=8))
+                )
+            except ValueError:
+                return None
+            wait = max(wait, stamp.timestamp() - checkpoints.time())
+        return wait
+    if re.search(r"HTTP (502|503|504)\b|工具服务连接中断", message):
+        return 2**index
+    return None
+
+
+async def _read(run, session, name, arguments, before):
+    for index in range(3):
+        dispatched = False
+
+        def register():
+            nonlocal dispatched
+            before()
+            dispatched = True
+
+        try:
+            return await call_tool(session, name, arguments, before_call=register)
+        except QueryError as error:
+            delay = retry_delay(str(error), index)
+            if (
+                not run.durable
+                or index == 2
+                or delay is None
+                or not dispatched
+                or run.remaining <= run.reserved
+                or monotonic() + delay >= run.started + run.limit
+            ):
+                raise
+            run.record(
+                "read_retry",
+                {
+                    "name": name,
+                    "delay": delay,
+                    "retry": index + 1,
+                    "reason": str(error),
+                },
+            )
+            await asyncio.sleep(delay)
+            # 退避期间另一读取也可能取得最后一个重试名额。
+            if run.remaining <= run.reserved:
+                raise
+            run.reserved += 1
+
+
 async def _query(run: Run, question: str, github_token: str | None, review=None) -> str:
     repository = run.history.repository_for(run.task_id)
     try:
@@ -345,19 +492,31 @@ async def _query(run: Run, question: str, github_token: str | None, review=None)
         deps_query = False
     notice = notifications.requested(prompt) if run.full else None
     extended = ci_query or deps_query or release_query or docs_query or bool(notice)
-    run.record(
-        "validated",
-        {
-            "repository": repository,
-            **({"target": run.target} if run.target else {"pr_number": number}),
-            **({"ci": True} if ci_query else {}),
-            **({"deps": True} if deps_query else {}),
-            **({"release": True} if release_query else {}),
-            **({"docs": True} if docs_query else {}),
-            **({"notify": True} if notice else {}),
-            "mode": "full" if run.full else "readonly",
-        },
-    )
+    scope = {
+        "repository": repository,
+        **({"target": run.target} if run.target else {"pr_number": number}),
+        **({"ci": True} if ci_query else {}),
+        **({"deps": True} if deps_query else {}),
+        **({"release": True} if release_query else {}),
+        **({"docs": True} if docs_query else {}),
+        **({"notify": True} if notice else {}),
+        "mode": "full" if run.full else "readonly",
+    }
+    if run.saved:
+        if scope != run.saved["scope"]:
+            raise QueryError("仓库或运行模式已变化。")
+        run.record(
+            "resumed",
+            {
+                "version": run.version,
+                "interaction": run.wait_version,
+                "waited_ms": round(run.waited * 1000),
+                "remaining": run.remaining - run.reserved,
+                "reason": run.saved["kind"],
+            },
+        )
+    else:
+        run.record("validated", scope)
     if (
         not run.full
         and notifications.requested(prompt)
@@ -538,6 +697,9 @@ async def _query(run: Run, question: str, github_token: str | None, review=None)
         if issues:
             ready["issues"] = issues
         run.node = "candidates"
+        run.manifest = checkpoints.digest([tools, session.modules])
+        if run.saved and run.saved["manifest"] != run.manifest:
+            raise QueryError("工具清单或权限已变化，无法继续。")
         run.record("mcp_ready", ready)
         overview = files = None
         private_contents = set()
@@ -559,6 +721,31 @@ async def _query(run: Run, question: str, github_token: str | None, review=None)
                 )
             )
         )
+
+        pending = []
+
+        def capture():
+            field = None
+            actions = []
+            for identifier in pending:
+                name, params = batch[identifier]
+                params = params.copy()
+                if not available[name].read_only:
+                    for key in ("body", "content"):
+                        if key in params:
+                            field = key
+                            run.draft = params.pop(key)
+                actions.append([identifier, name, params])
+            return {
+                "question": checkpoints.digest(question),
+                "reads": sorted(reads),
+                "messages": [public_message(m) for m in messages[2:]],
+                "actions": actions,
+                "missing": sorted(missing or []),
+                "field": field,
+            }
+
+        run.capture = capture
 
         async def candidates():
             nonlocal turn_tools, turn_available
@@ -731,7 +918,8 @@ async def _query(run: Run, question: str, github_token: str | None, review=None)
                 run.record("model_reply", {"error": "invalid_tool_calls"})
                 raise
             # 整批先预留尝试次数。审批仍核对派发额度，派发时将预留转换为已执行。
-            run.reserved = len(batch) if extended else 0
+            run.reserved = len(batch) if extended or run.durable else 0
+            pending[:] = list(batch)
             orchestration.validation(
                 run, calls, "accepted", round((monotonic() - run.started) * 1000)
             )
@@ -769,10 +957,76 @@ async def _query(run: Run, question: str, github_token: str | None, review=None)
             run.record("model_reply", reply)
             messages.append(reply)
 
-        async def execute():
+        def remember(identifier, result):
+            messages.append(
+                {
+                    "role": "tool",
+                    "tool_call_id": identifier,
+                    "content": json.dumps(result, ensure_ascii=False),
+                }
+            )
+            pending.remove(identifier)
+
+        async def read_one(identifier, *, parallel=False):
             nonlocal overview, files
+            name, arguments = batch[identifier]
+            request = {"name": name, "arguments": arguments}
+            if parallel:
+                request["parallel"] = True
+
+            def before_call():
+                run.record("tool_request", request)
+
+            result = await _read(run, session, name, arguments, before_call)
+            if ci_query or deps_query:
+                try:
+                    if deps_query:
+                        deps.check_chain(previous, result)
+                    else:
+                        ci.check_chain(run.target or {}, previous, result)
+                except ValueError as err:
+                    raise QueryError(str(err)) from err
+            previous.append(result)
+            if "overview" in result:
+                overview = result["overview"]
+            if "files" in result:
+                files = result
+            remember(identifier, result)
+            boundary = None
+            if run.durable and not pending and not confirmed_writes:
+                boundary = checkpoints.snapshot(run, "continue", {})
+            run.active_tool = name
+            run.record("tool_result", result, checkpoint=boundary)
+
+        async def execute():
+            # 仅独立、不同类型的 PR 读取可并发。每项仍在实际派发前核对清单。
+            order = tuple(pending)
+            names = {batch[key][0] for key in order}
+            if (
+                run.durable
+                and not run.confirm_tools
+                and not missing
+                and len(pending) > 1
+                and len(names) == len(pending)
+                and names <= TOOL_RESULTS.keys()
+                and all(
+                    session.tools.get(n) is turn_available[n]
+                    and turn_available[n].read_only
+                    for n in names
+                )
+            ):
+                async with asyncio.TaskGroup() as group:
+                    for key in order:
+                        group.create_task(read_one(key, parallel=True))
+                return
             # 执行次数按工具调用累计。同一条回复中的多个调用各占一次，按 ID 匹配结果。
-            for index, (identifier, (name, arguments)) in enumerate(batch.items()):
+            for identifier in order:
+                name, arguments = batch[identifier]
+                index = next(
+                    i
+                    for i, c in enumerate(reply["tool_calls"])
+                    if c["id"] == identifier
+                )
                 tool = session.tools.get(name)
                 if not tool or tool is not turn_available[name]:
                     raise QueryError("所选工具已不可用。")
@@ -806,6 +1060,9 @@ async def _query(run: Run, question: str, github_token: str | None, review=None)
 
                         async def refresh(rid):
                             args = {"repository": repository, "run_id": rid}
+                            if run.durable and run.confirm_tools:
+                                # 已有重跑回执，手动确认模式下另行只读回查。
+                                return None
                             if review and not await review(
                                 run, "list_run_jobs", None, False
                             ):
@@ -843,36 +1100,9 @@ async def _query(run: Run, question: str, github_token: str | None, review=None)
                         {"pr_number": number}
                     )
                 if tool.read_only:
-
-                    def before_call(name=name, arguments=arguments):
-                        run.record(
-                            "tool_request", {"name": name, "arguments": arguments}
-                        )
-
-                    result = await call_tool(
-                        session, name, arguments, before_call=before_call
-                    )
-                    if ci_query or deps_query:
-                        try:
-                            if deps_query:
-                                deps.check_chain(previous, result)
-                            else:
-                                ci.check_chain(run.target or {}, previous, result)
-                        except ValueError as err:
-                            raise QueryError(str(err)) from err
-                    run.record("tool_result", result)
-                    previous.append(result)
-                    if "overview" in result:
-                        overview = result["overview"]
-                    if "files" in result:
-                        files = result
-                messages.append(
-                    {
-                        "role": "tool",
-                        "tool_call_id": identifier,
-                        "content": json.dumps(result, ensure_ascii=False),
-                    }
-                )
+                    await read_one(identifier)
+                else:
+                    remember(identifier, result)
 
         async def clarify():
             if not (
@@ -907,6 +1137,44 @@ async def _query(run: Run, question: str, github_token: str | None, review=None)
                 "content"
             ] += f" 本任务已绑定运行 {run.selected_run}，仅查这个运行。"
 
+        if run.saved:
+            saved = run.saved
+            previous.extend(saved["previous"])
+            messages.extend(saved["messages"])
+            reads.update(tuple(key) for key in saved["reads"])
+            for data in previous:
+                if "overview" in data:
+                    overview = data["overview"]
+                if "files" in data:
+                    files = data
+            if run.selected_run:
+                messages[0][
+                    "content"
+                ] += f" 本任务已绑定运行 {run.selected_run}，仅查这个运行。"
+            if saved["actions"]:
+                await candidates()
+                batch = {}
+                missing = set(saved["missing"])
+                reply = next(m for m in reversed(messages) if m.get("tool_calls"))
+                for identifier, name, params in saved["actions"]:
+                    if (
+                        name not in turn_available
+                        or params.get("repository") != repository
+                    ):
+                        raise QueryError("待执行操作已失效。")
+                    if field := saved.get("field"):
+                        draft = run.answer.get("draft")
+                        if not isinstance(draft, str) or not draft.strip():
+                            raise QueryError("请重新提供写入正文并预览。")
+                        params[field] = draft
+                    pending.append(identifier)
+                    batch[identifier] = (name, params)
+                outcome = await execute()
+                if outcome is not None:
+                    return outcome
+            outcome = await clarify()
+            if outcome is not None:
+                return outcome
         return await orchestration.dispatch(
             run,
             candidates=candidates,
@@ -948,11 +1216,28 @@ async def run_query(
     choose_run=None,
     on_step: Callable[[Run, str], None] | None = None,
     target: dict | None = None,
+    durable=False,
+    resume=None,
+    confirm_tools=False,
 ) -> dict:
     """执行一次查询。调用方可传入提交时的单调时钟读数，将进程启动计入预算。"""
     if started is None:
         started = monotonic()
     # 在请求模型前绑定仓库，仓库名不由模型提供。
+    restored = None
+    if resume:
+        durable = True
+        if resume.get("decision") not in ("cancel", "decline"):
+            config = config or resolve_model_config()
+        restored = checkpoints.claim(history, resume, thread_id, full, config, started)
+        if not restored:
+            return history.get(resume["id"])
+        task, state = restored
+        repository = state["scope"]["repository"]
+        target = state["scope"].get("target")
+        question = task["question"]
+        full = state["scope"]["mode"] == "full"
+        confirm_tools = state["confirm"]
     repository = validate_repository(repository)
     ci_query, deps_query, release_query = _query_types(question, target, repository)
     docs_query = knowledge.requested(question, target)
@@ -970,7 +1255,8 @@ async def run_query(
     ):
         target = {"kind": "repository", "repository": repository, "value": ""}
     if target is not None:
-        question = target_label(target, repository) + " · " + question.strip()
+        if not restored:
+            question = target_label(target, repository) + " · " + question.strip()
         if (
             not (ci.selected_run(target) or release_query or notice)
             or parent_id
@@ -990,17 +1276,29 @@ async def run_query(
         experiment=experiment,
         full=full,
         approve_write=approve_write,
+        restored=restored,
     )
+    if durable:
+        run.durable = True
+        run.answer = resume
+        run.confirm_tools = confirm_tools
+        review = _review
+        run.approve_write = _approve
+        choose_run = _choose
     run.choose_run = choose_run
     run.target = target
-    if ci_query or deps_query or release_query or docs_query or notice:
+    if not restored and (
+        ci_query or deps_query or release_query or docs_query or notice
+    ):
         run.limit += ci.EXTRA_SECONDS
         run.remaining = ci.LIMIT
-    run.initial = run.remaining
+    if not restored:
+        run.initial = run.remaining
     if on_step:
         run.progress = lambda _, kind: on_step(run, kind)
     if run.progress:
         run.progress(run.task_id, "started")
+    started = run.started
     worker = asyncio.create_task(_query(run, question, github_token, review))
     try:
         remaining = run.limit - (monotonic() - started)
@@ -1009,6 +1307,40 @@ async def run_query(
         if not done or monotonic() - started >= run.limit:
             raise TimeoutError
         if error := worker.exception():
+            root = error
+            while isinstance(root, BaseExceptionGroup):
+                root = root.exceptions[0]
+            if isinstance(root, checkpoints.Paused):
+                task = history.get(run.task_id)
+                if run.preview:
+                    task["preview"] = run.preview
+                    task["draft"] = run.draft
+                return task
+            if (
+                run.saved
+                and isinstance(root, QueryError)
+                and any(
+                    t in str(root)
+                    for t in ("未连接", "未能连接", "没有可用的工具", "服务已断开")
+                )
+                and not run.active_tool
+                and run.node in ("identify", "candidates")
+            ):
+                saved = run.saved
+                saved["version"] += 1
+                saved["interaction"] += 1
+                saved["used"] = monotonic() - run.started
+                saved["since"] = checkpoints.time()
+                saved["waited"] = run.waited
+                saved["recovered"] = True
+                saved.pop("previous", None)
+                run.record(
+                    "resume_failed",
+                    {"message": str(root)},
+                    checkpoint=saved,
+                    pause=True,
+                )
+                return history.get(run.task_id)
             detail = _failure(error)
             run.record("error", {"message": detail})
             run.finish("failed", detail)

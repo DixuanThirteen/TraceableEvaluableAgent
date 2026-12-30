@@ -165,7 +165,7 @@ function taskShortcut(event: KeyboardEvent) {
         <div v-if="!nativeToggle" class="divider"></div>
         <h1>{{ visibleTitle }}</h1>
         <NotificationCenter :busy="chats.busy" />
-        <ToolCatalog v-model:full="chats.full" :busy="chats.busy" />
+        <ToolCatalog v-model:full="chats.full" :busy="chats.busy" @open="openChat" />
       </header>
       <ChatView v-if="viewing" :chat="historyView" read-only :default-thinking="models.defaultThinking"
         :capabilities="models.capabilities" :generation="models.generation">

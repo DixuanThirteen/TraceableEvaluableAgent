@@ -163,7 +163,7 @@ def _copy(db, src, tables, policy):
         ).fetchone()
         events = db.execute(
             """SELECT kind,payload FROM events WHERE task_id=?
-                         AND kind IN ('validated','tool_request','tool_result') ORDER BY id""",
+                         AND kind IN ('validated','tool_request','tool_result','read_retry') ORDER BY id""",
             (key,),
         )
         try:
@@ -262,7 +262,7 @@ def merge(db, path, source, policy):
         with closing(readonly(candidate)) as src:
             src.row_factory = _source_row
             version = src.execute("PRAGMA user_version").fetchone()[0]
-            if version not in (0, 1, VERSION):
+            if version not in (0, 1, 2, VERSION):
                 raise StorageError("来源历史库版本不兼容。")
             tables = check_tables(src, version=version)
             if (

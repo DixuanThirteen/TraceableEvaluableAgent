@@ -61,7 +61,7 @@ async def dispatch(run, *, candidates, select, validate, execute, clarify, concl
     graph.add_edge(START, "candidates")
     with tracing_context(enabled=False):
         await graph.compile().ainvoke(
-            Cursor(route="candidates", round=0), config={"recursion_limit": 64}
+            Cursor(route="candidates", round=run.round), config={"recursion_limit": 64}
         )
     return result
 

@@ -392,7 +392,8 @@ def test_pr_requires_verified_sha():
 @pytest.mark.parametrize(
     "outcome", ["success", "failure", "decline", "unknown", "forbidden", "poll_error"]
 )
-def test_approval_and_tracking(github, history, monkeypatch, outcome):
+@pytest.mark.parametrize("durable", [False, True])
+def test_approval_and_tracking(github, history, monkeypatch, outcome, durable):
     queue, requests = github
     queue(RUN)
     queue({"jobs": [JOB, dict(JOB, id=22, name="publish", conclusion="skipped")]})
@@ -466,8 +467,27 @@ def test_approval_and_tracking(github, history, monkeypatch, outcome):
             full=True,
             github_token="test-only",
             approve_write=approve,
+            durable=durable,
         )
     )
+    if durable:
+        assert task["status"] == "paused" and not sent, task["detail"]
+        info = task["resume"]
+        task = asyncio.run(
+            agent.run_query(
+                history,
+                "",
+                "",
+                full=True,
+                github_token="test-only",
+                resume={
+                    "id": task["id"],
+                    "version": info["version"],
+                    "interaction": info["interaction"],
+                    "decision": "decline" if outcome == "decline" else "approve",
+                },
+            )
+        )
     assert len(sent) == (0 if outcome == "decline" else 1), task["detail"]
     assert bool(task.get("needs_receipt")) == (outcome == "unknown"), task["detail"]
     assert not task.get("invalidEvidence")

@@ -10,7 +10,7 @@ import { promisify } from 'node:util'
 const chrome = process.env.CHROME_PATH || 'C:/Program Files/Google/Chrome/Application/chrome.exe'
 const dist = new URL('../dist/', import.meta.url)
 
-function scenario(receipts, github, picker, notifications) {
+function scenario(receipts, github, picker, notifications, recovery) {
   const repository = 'Demo/Code'
   const threads = ['first', 'second'].map(id => ({
     id, title: id, updated_at: '2026-12-23T00:00:00Z', turns: 1, pinned: false, archived: false,
@@ -117,6 +117,24 @@ function scenario(receipts, github, picker, notifications) {
         login.reject('已取消 GitHub 授权。')
         login = undefined
         return
+      }
+      if (recovery && command === 'chat_detail') {
+        const choices = [12345678901, 12345678902].map(run_id => ({ run_id, workflow: 'build', branch: 'main', conclusion: 'failure' }))
+        const resume = { thread: args.id, version: 2, interaction: 1, remaining: 6, initial: 8, kind: 'needs_run', choices, deadline: Date.now() / 1000 + 600 }
+        if (decisions.length === 2) {
+          const preview = { target: 'desktop', content: 'test', reason: '本机测试', impact: '投递一条' }
+          return [{ prompt: '审批', answer: '', task: { ...task, preview, status: 'paused', resume: { ...resume, choices: undefined, full: true, kind: 'write' } } }]
+        }
+        if (decisions.length === 3) return [{ prompt: '核对', answer: '', task: { ...task, status: 'failed', needs_receipt: true } }]
+        return [{ prompt: 'PR #42', answer: '请选择', task: { ...task, status: 'paused', detail: '请选择', resume } }]
+      }
+      if (recovery && command === 'reconcile_receipt') {
+        decisions.push({ decision: 'check' })
+        return { ...task, status: 'failed', events: [...task.events, { kind: 'reconciled', payload: {}, elapsed_ms: 0 }] }
+      }
+      if (recovery && command === 'resume_query') {
+        decisions.push(args.resume)
+        return { ...task, detail: '已继续并核实作业' }
       }
       if (command === 'chat_detail' && receipts) return ['failed', 'case', 'good'].map(receiptTurn)
       if (command === 'chat_detail') return [{ prompt: 'PR #42', answer: 'ok', task }]
@@ -282,6 +300,37 @@ function scenario(receipts, github, picker, notifications) {
       return
     }
     await click('.thread')
+    if (recovery) {
+      const region = get('.resume')
+      if (!region.innerText.includes('6/8') || region.scrollWidth > region.clientWidth + 1) throw new Error('resume budget or layout')
+      const option = get('.resume input[value="12345678902"]')
+      option.click()
+      option.focus()
+      if (location.search === '?evidence') return
+      await key('Enter', false)
+      if (decisions.length !== 1 || decisions[0].number !== 12345678902 || decisions[0].version !== 2 || decisions[0].decision !== 'continue') throw new Error('resume choice')
+      if (document.querySelector('.resume') || !get('.result').innerText.includes('已继续')) throw new Error('resume result')
+      await click('.thread')
+      await click('.resume button')
+      if (decisions.at(-1)?.decision !== 'cancel') throw new Error('stop paused')
+      await click('.thread')
+      if (!get('.resume .primary').disabled) throw new Error('readonly approval')
+      await click('.catalog-button')
+      const catalog = 'dialog[aria-label="内置工具"] '
+      await click(catalog + '[aria-label="运行模式"] button:last-child')
+      await click(catalog + '[aria-label="关闭"]')
+      await click('.resume form .primary')
+      const dialog = get('.resume dialog[open]')
+      if (document.activeElement?.textContent !== '拒绝') throw new Error('approval default focus')
+      dialog.dispatchEvent(new Event('cancel', { cancelable: true }))
+      await sleep()
+      if (decisions.at(-1)?.decision !== 'decline' || decisions.length !== 3) throw new Error('decline')
+      await click('.thread')
+      if (document.querySelector('.reuse-pr')) throw new Error('receipt repeat')
+      await click('.result-heading .secondary')
+      if (decisions.at(-1)?.decision !== 'check' || !get('.result').innerText.includes('回执已核对')) throw new Error('receipt check')
+      return
+    }
     if (picker) {
       const dialog = '.pr-dialog[open] '
       const trigger = dialog + '.pr-trigger'
@@ -597,7 +646,7 @@ const { html, assets } = await snapshot()
 const page = html
   .replace('<head>', '<head><script>(' + scenario + ')(' + process.argv.includes('--receipts') + ',' +
     process.argv.includes('--github') + ',' + process.argv.includes('--picker') + ',' +
-    process.argv.includes('--notifications') + ')</script>')
+    process.argv.includes('--notifications') + ',' + process.argv.includes('--resume') + ')</script>')
 // Chrome 虚拟时钟可能跳过绘制帧。等待子页面完成 ResizeObserver 和原生 dialog 事件。
 const github = process.argv.includes('--github')
 let release

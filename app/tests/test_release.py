@@ -360,7 +360,8 @@ def test_conflicts(change):
 @pytest.mark.parametrize(
     "mode", ["confirm", "reject", "readonly", "lost", "changed", "replay"]
 )
-def test_release_approval(history, monkeypatch, mode):
+@pytest.mark.parametrize("durable", [False, True])
+def test_release_approval(history, monkeypatch, mode, durable):
     monkeypatch.setattr(
         agent,
         "complete",
@@ -424,8 +425,34 @@ def test_release_approval(history, monkeypatch, mode):
             approve_write=approve,
             github_token="synthetic",
             experiment=mode == "replay",
+            durable=durable,
         )
     )
+    while durable and result["status"] == "paused":
+        previews.append(result["preview"])
+        assert len(previews) <= 2
+        info = result["resume"]
+        decision = (
+            "decline"
+            if mode == "reject"
+            else "preview" if len(previews) == 1 else "approve"
+        )
+        result = asyncio.run(
+            agent.run_query(
+                history,
+                "",
+                "",
+                full=True,
+                github_token="synthetic",
+                resume={
+                    "id": result["id"],
+                    "version": info["version"],
+                    "interaction": info["interaction"],
+                    "decision": decision,
+                    "draft": "最终稿",
+                },
+            )
+        )
     assert not result.get("invalidEvidence")
     if mode == "reject":
         assert result["status"] == "cancelled" and not sends

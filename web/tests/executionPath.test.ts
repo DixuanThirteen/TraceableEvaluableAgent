@@ -57,3 +57,10 @@ it('collapses both paths above a replayed answer, without an empty results tab b
   expect(html).not.toMatch(/执行记录|查询详情|步骤、工具或错误|get_issue/)
   expect(elapsedLabel(null)).toBe('耗时未知')
 })
+
+it('counts overlapping reads and retries by dispatch', () => {
+  const steps = [event('tool_request'), event('tool_request'), event('tool_result'), event('tool_result')]
+  expect(executionPath(steps).calls).toBe(2)
+  steps.splice(2, 0, event('read_retry'), event('tool_request'))
+  expect(executionPath(steps).calls).toBe(3)
+})

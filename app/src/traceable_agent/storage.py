@@ -8,8 +8,15 @@ from uuid import uuid4
 
 from .recovery import restore_holds
 
-VERSION = 2
+VERSION = 3
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS checkpoints (
+    task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+    version INTEGER NOT NULL,
+    deadline REAL NOT NULL,
+    payload TEXT NOT NULL,
+    digest TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS task_owners (
     task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
     birth_us INTEGER NOT NULL
@@ -74,6 +81,13 @@ def snapshot(path: Path, *, migration=False):
                         "SELECT 1 FROM tasks WHERE status='running'"
                     ).fetchone():
                         raise StorageError("请等待运行中的任务结束后导出。")
+                # 导出只用于回放，不复制可领取的检查点。
+                with closing(sqlite3.connect(partial)) as copy, copy:
+                    copy.execute(
+                        "UPDATE tasks SET status='interrupted',detail='导出时任务暂停，仅供回看。' WHERE status='paused'"
+                    )
+                    copy.execute("DELETE FROM checkpoints")
+                    copy.execute("DELETE FROM pending_turns")
                 partial.rename(target)
             finally:
                 partial.unlink(missing_ok=True)
@@ -105,9 +119,11 @@ def check_tables(db, *, version=VERSION):
         "receipt_holds",
     }
     required = base if version == 0 else known
-    if version == VERSION:
+    if version >= 2:
         required = known | {"task_owners"}
-    if not required <= tables or not tables <= known | {"task_owners"}:
+    if version == VERSION:
+        required = required | {"checkpoints"}
+    if not required <= tables or not tables <= known | {"task_owners", "checkpoints"}:
         raise StorageError("历史库结构不完整。")
     return tables
 
@@ -137,7 +153,7 @@ def initialize(db, path, schema):
         version = db.execute("PRAGMA user_version").fetchone()[0]
         if version == VERSION:
             return
-        if version not in (0, 1):
+        if version not in (0, 1, 2):
             raise StorageError("历史库版本不兼容，请使用对应版本的应用。")
         if db.execute("SELECT 1 FROM sqlite_schema").fetchone():
             check_tables(db, version=version)
@@ -165,5 +181,8 @@ def initialize(db, path, schema):
         if db.execute("PRAGMA foreign_key_check").fetchone():
             raise StorageError("旧历史库存在缺失的关联记录，迁移已取消。")
         db.execute("SELECT task_id,birth_us FROM task_owners LIMIT 0")
+        db.execute(
+            "SELECT task_id,version,deadline,payload,digest FROM checkpoints LIMIT 0"
+        )
         _restore_terminal_holds(db)
         db.execute(f"PRAGMA user_version={VERSION}")

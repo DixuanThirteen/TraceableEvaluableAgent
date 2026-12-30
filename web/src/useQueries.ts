@@ -61,6 +61,32 @@ export function useQueries() {
     }
   }
 
+  async function resume(task: Task, decision: string, number?: number, draft?: string, thinking?: Thinking, modelRevision?: string) {
+    const info = task.resume
+    if (running.value || !info?.thread || task.status !== 'paused') throw new Error('任务状态已变化。')
+    if (decision !== 'cancel' && decision !== 'decline' && info.full && !full.value) throw new Error('请先恢复完整模式。')
+    const version = ++revision
+    running.value = true
+    progress.value = null
+    steps.value = []
+    deadline.value = 0
+    const onProgress = new Channel<Progress>(msg => {
+      if (version !== revision || !running.value || msg.task_id !== task.id) return
+      if (progress.value?.budget && msg.budget && msg.budget.step <= progress.value.budget.step) return
+      progress.value = msg
+      if (msg.kind !== 'started') steps.value = [...steps.value, msg]
+      if (msg.budget) deadline.value = performance.now() + msg.budget.milliseconds
+    })
+    try {
+      return await invoke<Task>('resume_query', {
+        threadId: info.thread, full: full.value, thinking, modelRevision, onProgress,
+        resume: { id: task.id, version: info.version, interaction: info.interaction, decision, number, draft },
+      })
+    } finally {
+      running.value = cancelling.value = responding.value = false
+    }
+  }
+
   async function cancel() {
     if (!running.value || cancelling.value) return
     cancelling.value = true
@@ -95,5 +121,5 @@ export function useQueries() {
     }
   }
 
-  return { running, cancelling, progress, steps, deadline, full, confirmTools, responding, submit, cancel, decide }
+  return { running, cancelling, progress, steps, deadline, full, confirmTools, responding, submit, resume, cancel, decide }
 }
