@@ -21,31 +21,17 @@ def _send(**message):
 
 
 async def _query(history, request, started, stream, config):
-    from . import ci, deps, knowledge, notifications, release
-    from .agent import TOOL_LIMIT, run_query, time_limit
+    from .agent import run_query
 
     loop = asyncio.get_running_loop()
     current = asyncio.current_task()
     task_id = None
     interactive = request.get("interactive") is True
-    ci_query = ci.requested(request.get("question") or "", request.get("target"))
-    extended = ci_query or deps.requested(
-        request.get("question") or "", request.get("target")
-    )
-    extended = extended or release.requested(
-        request.get("question") or "", request.get("target")
-    )
-    extended = (
-        extended
-        or knowledge.requested(request.get("question"), request.get("target"))
-        or notifications.requested(request.get("question"))
-    )
-    remaining = limit = ci.LIMIT if extended else TOOL_LIMIT
     step = 0
     tool = None
     ticket = None
     decision = None
-    preview = None
+    preview = choices = None
 
     def decide(message):
         if (
@@ -56,17 +42,28 @@ async def _query(history, request, started, stream, config):
         ):
             decision.set_result(message)
 
-    async def ask(run, kind, audit, write=None):
-        nonlocal ticket, decision, preview
+    async def ask(run, kind, audit, write=None, options=None):
+        nonlocal ticket, decision, preview, choices
         # 一次只允许当前步骤的答复唤醒等待者，控制标识不入库。
-        ticket = secrets.randbits(48)
+        ticket = (secrets.randbits(45) << 8) | ((step + 1) % 256)
+        choices = options
         decision = loop.create_future()
         preview = write
         try:
             run.record(kind, audit)
             return await decision
         finally:
-            ticket = decision = preview = None
+            ticket = decision = preview = choices = None
+
+    async def choose_run(run, rows):
+        nonlocal tool
+        tool = "list_run_jobs"
+        reply = await ask(
+            run, "needs_run", {"name": tool, "choices": rows}, options=rows
+        )
+        if reply.get("approve") is True:
+            return reply.get("number", False)
+        return None
 
     async def approve_write(run, audit, write):
         nonlocal tool
@@ -128,8 +125,9 @@ async def _query(history, request, started, stream, config):
         with suppress(RuntimeError):  # 查询结束时事件循环可能已关闭。
             loop.call_soon_threadsafe(stop, cancelled)
 
-    def progress(identifier, kind):
-        nonlocal task_id, remaining, step, tool
+    def progress(run, kind):
+        nonlocal task_id, step, tool
+        identifier = run.task_id
         if kind == "started":
             task_id = identifier
             Thread(target=watch, daemon=True).start()
@@ -139,20 +137,18 @@ async def _query(history, request, started, stream, config):
             if kind != "started":
                 step += 1
             if kind in ("tool_request", "write_dispatched"):
-                remaining -= 1
-            seconds = (
-                time_limit(config)
-                + (ci.EXTRA_SECONDS if extended else 0)
-                - (monotonic() - started)
-            )
+                tool = run.active_tool
+            seconds = run.limit - (monotonic() - run.started)
             extra["budget"] = {
                 "step": step,
-                "remaining": remaining,
-                "limit": limit,
+                "remaining": run.remaining - run.reserved,
+                "limit": run.initial,
                 "milliseconds": max(0, int(seconds * 1000)),
                 "tool": tool,
                 "ticket": ticket,
             }
+            if choices is not None:
+                extra["budget"]["choices"] = choices
             if preview is not None:
                 extra["budget"]["write"] = preview
             if kind in ("tool_result", "evidence"):
@@ -165,7 +161,7 @@ async def _query(history, request, started, stream, config):
             request["repository"],
             request["question"],
             started=started,
-            progress=progress,
+            on_step=progress,
             config=config,
             github_token=request.get("github_token"),
             thread_id=request.get("thread_id"),
@@ -173,6 +169,7 @@ async def _query(history, request, started, stream, config):
             prompt=request.get("prompt"),
             target=request.get("target"),
             review=review if interactive else None,
+            choose_run=choose_run if interactive else None,
             full=request.get("full") is True,
             approve_write=approve_write if interactive else None,
         )

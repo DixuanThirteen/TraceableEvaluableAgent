@@ -193,14 +193,45 @@ async def _ask(run, audit, lines):
     for line in lines:
         _line(line)
     print("输入 allow 允许本次，其他输入拒绝", flush=True)
+    return await _read_decision() == "allow"
+
+
+async def _choose_run(run, rows):
+    run.record("needs_run", {"name": "list_run_jobs", "choices": rows})
+    for r in rows:
+        _line(
+            " · ".join(
+                str(r.get(k) or "未知")
+                for k in (
+                    "run_id",
+                    "workflow",
+                    "branch",
+                    "updated_at",
+                    "status",
+                    "conclusion",
+                )
+            )
+        )
+    print("输入一个 CI 运行 ID，留空取消", flush=True)
+    answer = await _read_decision()
+    if not answer:
+        return None
+    return (
+        int(answer)
+        if answer.isascii() and answer.isdigit() and len(answer) <= 16
+        else False
+    )
+
+
+async def _read_decision():
     loop = asyncio.get_running_loop()
     future = loop.create_future()
 
     def read():
         try:
-            approved = sys.stdin.readline().strip() == "allow"
+            approved = sys.stdin.readline().strip()
         except (ValueError, OSError):
-            approved = False
+            approved = ""
         with suppress(RuntimeError):
             loop.call_soon_threadsafe(
                 lambda: None if future.done() else future.set_result(approved)
@@ -313,6 +344,11 @@ def main() -> int:
                             else None
                         ),
                         approve_write=_approve_write,
+                        choose_run=(
+                            _choose_run
+                            if sys.stdin.isatty() and sys.stdout.isatty()
+                            else None
+                        ),
                         review=_review if args.confirm_tools else None,
                     )
                 )

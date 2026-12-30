@@ -897,3 +897,46 @@ def test_legacy_file_events_keep_only_latest_result_and_escape_paths(capsys):
     assert "完成\n第二行" in output
     assert "旧结果" not in output and r"新文件\n\x1b[2J" in output
     assert "\x1b" not in output and output.count(SOURCE) == 1
+
+
+def test_live_followup_after_two_chat_turns(apis, tmp_path, monkeypatch, capsys):
+    db = tmp_path / "thread.sqlite3"
+    monkeypatch.setattr(llm_chat, "DEFAULT_DATABASE", db)
+    apis.calls = ["list_pr_files"]
+
+    def query(prompt):
+        with History(db) as history:
+            return asyncio.run(
+                agent.run_query(
+                    history,
+                    "owner/repo",
+                    "PR #42 · " + prompt,
+                    thread_id="one",
+                    prompt=prompt,
+                )
+            )
+
+    initial = query("变更文件")
+    assert initial["status"] == "succeeded"
+    apis.calls = []
+    for prompt in ("你好", "刚才的文件在哪个目录"):
+        monkeypatch.setattr(
+            sys,
+            "stdin",
+            io.StringIO(json.dumps({"thread_id": "one", "prompt": prompt})),
+        )
+        llm_chat.main()
+        reply = json.loads(capsys.readouterr().out)
+        assert len(apis.paths) == 1 and "tools" not in apis.requests[-1]
+    assert reply["execution"]["evidenceTaskIds"] == [initial["id"]]
+    assert "新文件" in str(apis.requests[-1]["messages"])
+    apis.calls = ["get_pr_overview"]
+    latest = query("现在合并了吗")
+    assert latest["id"] != initial["id"] and latest["status"] == "succeeded"
+    assert apis.paths == [PULL + "/files?per_page=100", PULL]
+    assert (
+        next(e["payload"] for e in latest["events"] if e["kind"] == "tool_result")[
+            "overview"
+        ]["state"]
+        == "merged"
+    )

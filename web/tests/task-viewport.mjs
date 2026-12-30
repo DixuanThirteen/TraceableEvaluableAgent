@@ -52,7 +52,7 @@ function scenario(receipts, github, picker, notifications) {
   let deviceFlow = false
   let login
   const inbox = {
-    enabled: false, catchup: false, targets: [{ id: 'desktop', label: '本机通知中心' }],
+    enabled: false, catchup: false, targets: [{ id: 'desktop', label: '本机通知中心', verification: 'delivered' }, { id: 'team', label: '测试群' }],
     records: [{ id: 'a'.repeat(32), source_task: task.id, repository, target_id: 'desktop',
       updated: 1800000000, state: 'delivered', status: '已送达', body: '测试投递' + 'x'.repeat(180) }],
   }
@@ -198,6 +198,13 @@ function scenario(receipts, github, picker, notifications) {
       await open()
       await settings()
       if (get(field).value) throw new Error('secret persisted')
+      const verified = text => text.includes('已验证本机投递') && text.includes('已登记，待验证')
+      if (!verified(panel.innerText)) throw new Error('inbox verification')
+      await click(dialog + ' [aria-label="关闭"]')
+      if (innerWidth <= 730) await click('[aria-label="切换侧栏"]')
+      await click('.settings-button')
+      await click('#notify-tab')
+      if (!verified(get('#notify-panel').innerText)) throw new Error('settings verification')
       return
     }
     if (innerWidth <= 730) await click('[aria-label="切换侧栏"]')
@@ -471,9 +478,30 @@ function scenario(receipts, github, picker, notifications) {
         throw new Error(item + ' clipped')
       }
     }
+    const choices = [51954264805, 51954264806].map(run_id => ({
+      run_id, workflow: 'CI build', branch: 'main', updated_at: '2026-12-01T00:00:00Z', status: 'completed', conclusion: 'failure',
+    }))
+    pending.onmessage({ task_id: 'new', kind: 'needs_run',
+      budget: { step: 12, tool: 'list_run_jobs', limit: 8, remaining: 6, milliseconds: 50000, ticket: 126, choices } })
+    await sleep()
+    const form = get('.task-progress form')
+    const radios = form.querySelectorAll('input')
+    if (document.activeElement !== radios[0] || !form.querySelector('button.primary').disabled ||
+        !choices.every(row => form.innerText.includes(row.run_id))) throw new Error('CI choices or focus')
+    radios[1].focus()
+    radios[1].click()
+    await sleep()
+    const submit = form.querySelector('button.primary')
+    submit.focus()
+    if (submit.disabled || submit.getBoundingClientRect().bottom > innerHeight) throw new Error('CI submit clipped')
+    radios[1].focus()
+    await key('Enter', false)
+    form.requestSubmit()
+    await sleep()
+    if (decisions.length !== 1 || decisions.shift().number !== 51954264806) throw new Error('CI choice')
     for (const ticket of [124, 125]) {
       pending.onmessage({ task_id: 'new', kind: 'awaiting_confirmation',
-        budget: { step: 12, tool: ticket === 125 ? 'rerun_job' : 'note', limit: 8, remaining: 6, milliseconds: 50000, ticket,
+        budget: { step: ticket - 111, tool: ticket === 125 ? 'rerun_job' : 'note', limit: 8, remaining: 6, milliseconds: 50000, ticket,
           write: ticket === 125 ? { reason: '重跑失败作业', target: 'https://github.com/Demo/Code/actions/runs/19/job/32',
             content: '运行 19 · 第 2 次尝试\nSHA ' + sha + '\n失败作业 test (32)', impact: '会重跑下游作业' }
             : { reason: '添加备注', target: 'Demo/Code#42', content: '<b>原样</b>'.repeat(150), impact: '仅测试' } },
@@ -486,7 +514,11 @@ function scenario(receipts, github, picker, notifications) {
         !allow.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2))) {
         throw new Error('write preview')
       }
-      if (ticket === 124) await click(modal + '[aria-label="关闭并拒绝"]')
+      if (ticket === 124) {
+        if (document.activeElement !== get(modal + 'footer .secondary')) throw new Error('reject focus')
+        get(modal).dispatchEvent(new Event('cancel', { cancelable: true }))
+        await sleep()
+      }
       else {
         if (!get(modal + 'pre').textContent.includes(sha) || !get(modal + '.impact').textContent.includes('下游')) {
           throw new Error('CI approval details')

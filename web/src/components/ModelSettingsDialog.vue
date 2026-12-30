@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, useTemplateRef } from 'vue'
 import { Bell, Check, Database, GitBranch, HardDrive, Info, Palette, Pencil, Plus, SlidersHorizontal, Trash2, X } from '@lucide/vue'
+import NotificationCenter from './NotificationCenter.vue'
 import LocalDataSettings from './LocalDataSettings.vue'
 import AboutSettings from './AboutSettings.vue'
 import AppearanceSettings from './AppearanceSettings.vue'
@@ -199,9 +200,8 @@ onMounted(async () => {
       <section>索引状态<p class="model">未建立</p></section>
     </div>
     <div class="body" id="notify-panel" role="tabpanel" aria-labelledby="notify-tab" :inert="category !== 'notify'" tabindex="0">
-      <p class="muted">通知服务尚未接入。测试发送前需单独预览内容并确认收件目标。</p>
-      <section>发送渠道<p class="model">未配置</p></section>
-      <section>已验证的目标<p class="model">暂无</p></section>
+      <p class="muted">发送前须核对正文、来源和目标。飞书接口回执无法证明群内实收。</p>
+      <NotificationCenter v-if="category === 'notify'" embedded :busy="!!activeTask" />
     </div>
     <div class="body" id="storage-panel" role="tabpanel" aria-labelledby="storage-tab" :inert="category !== 'storage'">
       <LocalDataSettings v-if="category === 'storage'" :active-task="!!activeTask"

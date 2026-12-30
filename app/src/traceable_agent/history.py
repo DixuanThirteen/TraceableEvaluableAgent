@@ -11,6 +11,7 @@ from uuid import uuid4
 from . import recovery, storage, threads
 from .catalog import QueryError
 from .model_config import redact_text
+from .orchestration import terminal
 from .replies import public_event, visible_reply
 from .runtime import runtime_path
 from .validation import history_results
@@ -109,7 +110,12 @@ def _task(row: sqlite3.Row) -> dict:
     task = dict(row)
     if task.pop("needs_receipt"):
         task["needs_receipt"] = True
-    if task["last_event"] not in ("awaiting_confirmation", "needs_number", "declined"):
+    if task["last_event"] not in (
+        "awaiting_confirmation",
+        "needs_number",
+        "needs_run",
+        "declined",
+    ):
         del task["last_event"]
     if task.pop("has_result"):
         task["has_result"] = True
@@ -117,6 +123,8 @@ def _task(row: sqlite3.Row) -> dict:
         del task["parent_id"]
     if value := task.pop("execution"):
         task["execution"] = json.loads(value)
+        if "trace" in task["execution"]:
+            task["trace"] = task["execution"].pop("trace")
     if task["status"] == "succeeded":
         task["detail"] = visible_reply(task["detail"])
     return task
@@ -307,6 +315,17 @@ class History:
             ).fetchone():
                 self._active.pop(task_id, None)
                 return False
+            saved = self._db.execute(
+                "SELECT execution FROM model_executions WHERE task_id=?", (task_id,)
+            ).fetchone()
+            if saved:
+                execution = json.loads(saved[0])
+                if "trace" in execution:
+                    terminal(execution, status, elapsed_ms)
+                    self._db.execute(
+                        "UPDATE model_executions SET execution=? WHERE task_id=?",
+                        (json.dumps(execution, ensure_ascii=False), task_id),
+                    )
             detail = recovery.terminal_detail(self._db, task_id, status, detail)
             write = self._db.execute(
                 """UPDATE tasks SET status = ?, detail = ?, elapsed_ms = ?

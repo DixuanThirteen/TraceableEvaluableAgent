@@ -140,7 +140,7 @@ def test_missing_final_answer_fails_without_losing_evidence(history, services):
 
 def test_third_tool_request_is_recorded_but_not_executed(history, services):
     complete, files = services
-    complete.return_value = call()
+    complete.side_effect = [call(), call(name="get_pr_overview"), call()]
     task = asyncio.run(agent.run_query(history, REPO, QUESTION))
     assert task["status"] == "failed" and "2 次工具执行上限" in task["detail"]
     assert files.await_count == 2

@@ -13,7 +13,7 @@ uv sync --project app --locked --python 3.14 --no-dev --group packaging || goto 
 "%UV_PROJECT_ENVIRONMENT%\Scripts\python.exe" -I -m PyInstaller ^
     --noconfirm --onedir --noupx --name traceable-agent --log-level WARN ^
     --specpath "%BUILD_DIR%" --workpath "%BUILD_DIR%\work" --distpath "%BUILD_DIR%\dist" ^
-    --hidden-import anyio._backends._asyncio --copy-metadata mcp --copy-metadata traceable-agent --collect-data tzdata ^
+    --hidden-import anyio._backends._asyncio --copy-metadata langgraph --copy-metadata langchain-core --copy-metadata langsmith --copy-metadata mcp --copy-metadata traceable-agent --collect-data tzdata ^
     --icon "%CD%\crates\desktop\icons\icon.ico" scripts\desktop_entry.py || goto fail
 cargo build --release --locked -p traceable-mcp-server || goto fail
 cd crates\desktop || goto fail

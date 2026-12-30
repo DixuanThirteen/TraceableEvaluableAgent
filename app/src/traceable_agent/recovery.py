@@ -270,10 +270,10 @@ def terminal_detail(db, task_id, status, detail):
     if status == "interrupted":
         last = db.execute(
             """SELECT kind FROM events WHERE task_id=? AND kind IN
-               ('awaiting_confirmation','needs_number','confirmed','declined')
+               ('awaiting_confirmation','needs_number','needs_run','confirmed','declined')
                ORDER BY id DESC LIMIT 1""",
             (task_id,),
         ).fetchone()
-        if last and last[0] in ("awaiting_confirmation", "needs_number"):
+        if last and last[0] in ("awaiting_confirmation", "needs_number", "needs_run"):
             return "上次执行意外中断，待确认请求已失效。"
     return detail

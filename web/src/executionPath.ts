@@ -11,7 +11,7 @@ export const toolLabels: Record<string, string> = {
   list_pr_files: '列出变更文件', list_pr_comments: '读取 PR 讨论与评审',
 }
 
-const toolSteps = new Set(['needs_number', 'awaiting_confirmation', 'confirmed', 'declined',
+const toolSteps = new Set(['needs_number', 'needs_run', 'run_selected', 'awaiting_confirmation', 'confirmed', 'declined',
   'tool_request', 'tool_result', 'write_dispatched', 'evidence', 'rerun_accepted', 'rerun_waiting', 'rerun_running', 'rerun_completed'])
 
 export function executionPath(events: readonly (Progress | QueryEvent)[], target?: string) {
