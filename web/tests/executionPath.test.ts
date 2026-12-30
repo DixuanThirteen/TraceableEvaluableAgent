@@ -64,3 +64,14 @@ it('counts overlapping reads and retries by dispatch', () => {
   steps.splice(2, 0, event('read_retry'), event('tool_request'))
   expect(executionPath(steps).calls).toBe(3)
 })
+
+it('shows partial coverage and never infers ranking from dispatch order', async () => {
+  const task: Task = { id: 'test', repository: 'owner/repo', status: 'succeeded', started_at: '',
+    detail: '完成', question: '查询', elapsed_ms: 2000, events: [event('validated')],
+    audit: { available: true, remaining: 5, attempts: 3, dispatches: 3, http: 4, http_coverage: [3, 3],
+      ranking: ['get_commit'], ranking_status: 'mismatch', active_ms: 2000, wall_ms: 5000, wait_ms: 3000,
+      usage: { requests: 3, known: {total: 1520}, coverage: {cost: [0, 3], total: [2, 3]} } } }
+  const html = await renderToString(h(QueryResult, { task, replay: true }))
+  expect(html).toMatch(/工具尝试 3.*派发 3.*剩余 5.*HTTP 请求 4.*5000.*2000.*3000.*1520.*2\/3.*0\/3.*无可核实排名/s)
+  expect(html).not.toContain('get_commit')
+})

@@ -6,6 +6,7 @@ import secrets
 from collections import Counter
 from contextlib import asynccontextmanager
 
+from . import observation
 from .approval import execute_write
 from .catalog import QueryError, reconcile
 
@@ -59,7 +60,9 @@ class Registry:
         if before_call:
             before_call()
         try:
-            return await session.call_tool(name, arguments)
+            response = await session.call_tool(name, arguments)
+            observation.capture_http(response)
+            return response
         except Exception:  # noqa: BLE001 - 服务异常中可能含有凭据。
             raise QueryError("工具服务连接中断，请在内置工具中重新连接。") from None
 
@@ -97,6 +100,7 @@ class Registry:
                 )
             except Exception:  # noqa: BLE001 - 发送后无法确认结果，一律冻结重试。
                 return None
+            observation.capture_http(response)
             return None if response.isError else response.structuredContent
 
         return await execute_write(

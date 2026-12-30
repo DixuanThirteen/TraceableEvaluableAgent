@@ -21,20 +21,29 @@ impl Knowledge {
         annotations(read_only_hint = true)
     )]
     async fn search_docs(&self, Parameters(q): Parameters<Search>) -> CallToolResult {
-        tool_result(self.github.search_snapshot(q, true).await)
+        traceable_mcp_server::meter::measure(async {
+            tool_result(self.github.search_snapshot(q, true).await)
+        })
+        .await
     }
     #[tool(
         description = "在固定提交的源码与配置中检索符号、脚本、路径或关键词。",
         annotations(read_only_hint = true)
     )]
     async fn search_code(&self, Parameters(q): Parameters<Search>) -> CallToolResult {
-        tool_result(self.github.search_snapshot(q, false).await)
+        traceable_mcp_server::meter::measure(async {
+            tool_result(self.github.search_snapshot(q, false).await)
+        })
+        .await
     }
     #[tool(
         description = "核验仓库树后读取固定提交的指定文件行段。",
         annotations(read_only_hint = true)
     )]
     async fn read_repo_file(&self, Parameters(q): Parameters<Read>) -> CallToolResult {
-        tool_result(self.github.read_snapshot(q).await)
+        traceable_mcp_server::meter::measure(async {
+            tool_result(self.github.read_snapshot(q).await)
+        })
+        .await
     }
 }

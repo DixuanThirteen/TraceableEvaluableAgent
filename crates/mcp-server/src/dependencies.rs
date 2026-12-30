@@ -24,14 +24,20 @@ impl Dependencies {
         &self,
         Parameters(q): Parameters<InspectQuery>,
     ) -> CallToolResult {
-        tool_result(self.github.inspect_dependencies(q).await)
+        traceable_mcp_server::meter::measure(async {
+            tool_result(self.github.inspect_dependencies(q).await)
+        })
+        .await
     }
     #[tool(
         description = "比较两个提交或一个 PR 两端的清单和锁定版本。",
         annotations(read_only_hint = true)
     )]
     async fn diff_lockfile(&self, Parameters(q): Parameters<DiffQuery>) -> CallToolResult {
-        tool_result(self.github.diff_lockfile(q).await)
+        traceable_mcp_server::meter::measure(async {
+            tool_result(self.github.diff_lockfile(q).await)
+        })
+        .await
     }
     #[tool(
         description = "按生态、包名和精确版本查询 OSV 公告。未检出不能证明安全。",
@@ -41,6 +47,9 @@ impl Dependencies {
         &self,
         Parameters(q): Parameters<AdvisoryQuery>,
     ) -> CallToolResult {
-        tool_result(self.github.check_vulnerabilities(q).await)
+        traceable_mcp_server::meter::measure(async {
+            tool_result(self.github.check_vulnerabilities(q).await)
+        })
+        .await
     }
 }

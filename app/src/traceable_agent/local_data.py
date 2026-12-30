@@ -4,6 +4,7 @@ import hashlib
 import json
 from datetime import UTC, datetime, timedelta
 
+from . import evidence
 from .history_import import merge
 from .storage import VERSION, StorageError, snapshot
 
@@ -163,4 +164,16 @@ def manage(db, path, request):
             or request.get("token") != token
         ):
             raise StorageError("尚未确认或数据已变化，请重新预览。")
-        return {"deleted": len(rows), "threads": _delete(db, path, category, rows)}
+        digests = []
+        if category in ("audit", "experiment"):
+            for row in rows:
+                digests.extend(
+                    d[0]
+                    for d in db.execute(
+                        "SELECT digest FROM evidence_files JOIN events ON event_id=events.id WHERE task_id=?",
+                        (row[0],),
+                    )
+                )
+        result = {"deleted": len(rows), "threads": _delete(db, path, category, rows)}
+    evidence.prune(db, path, digests)
+    return result

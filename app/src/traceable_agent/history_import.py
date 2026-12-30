@@ -6,6 +6,7 @@ from collections import defaultdict
 from contextlib import closing
 from pathlib import Path
 
+from . import evidence
 from .recovery import restore_holds
 from .replies import public_event
 from .storage import VERSION, StorageError, check_tables, readonly
@@ -125,7 +126,7 @@ def _object(value, *, execution=False, event=None):
     return encoded
 
 
-def _copy(db, src, tables, policy):
+def _copy(db, src, tables, policy, path, candidate, staged_files):
     threads, tasks, skipped, visible_count = _conflicts(db, src, tables, policy)
     repositories = dict(src.execute("SELECT id,repository FROM sessions"))
     for key, session, question, started, status, detail, elapsed in src.execute(
@@ -150,10 +151,16 @@ def _copy(db, src, tables, policy):
                 dispatched.add(key)
             elif kind == "tool_result":
                 with_results.add(key)
-            db.execute(
+            encoded = _object(payload, event=kind)
+            if kind == "tool_result":
+                data = evidence.resolve(candidate, json.loads(encoded))
+                encoded = evidence.save(path, evidence.encode(data), staged_files)
+            write = db.execute(
                 "INSERT INTO events(task_id,kind,payload,elapsed_ms) VALUES (?,?,?,?)",
-                (key, kind, _object(payload, event=kind), elapsed),
+                (key, kind, encoded, elapsed),
             )
+            if kind == "tool_result":
+                evidence.index(db, write.lastrowid, encoded)
     # 按目标库实际关联的仓库复核。任一记录失败，外层写事务整体回滚。
     for key in with_results:
         repo, question, status = db.execute(
@@ -170,7 +177,17 @@ def _copy(db, src, tables, policy):
             history_results(
                 repo,
                 question,
-                ((kind, json.loads(payload)) for kind, payload in events),
+                (
+                    (
+                        kind,
+                        (
+                            evidence.resolve(path, json.loads(payload))
+                            if kind == "tool_result"
+                            else json.loads(payload)
+                        ),
+                    )
+                    for kind, payload in events
+                ),
                 status=status,
             )
         except ValueError as error:
@@ -262,7 +279,7 @@ def merge(db, path, source, policy):
         with closing(readonly(candidate)) as src:
             src.row_factory = _source_row
             version = src.execute("PRAGMA user_version").fetchone()[0]
-            if version not in (0, 1, 2, VERSION):
+            if version not in (0, 1, 2, 3, VERSION):
                 raise StorageError("来源历史库版本不兼容。")
             tables = check_tables(src, version=version)
             if (
@@ -282,9 +299,9 @@ def merge(db, path, source, policy):
                 raise StorageError(
                     "来源库有未结束或未知状态的任务，请先在来源应用中完成恢复。"
                 )
-            with db:
+            with evidence.staged(db, path) as created, db:
                 db.execute("BEGIN IMMEDIATE")
-                return _copy(db, src, tables, policy)
+                return _copy(db, src, tables, policy, path, candidate, created)
     except StorageError:
         raise
     except (

@@ -37,6 +37,24 @@ export interface QueryEvent {
 }
 
 export interface Task extends TaskSummary {
+  audit?: { available: false; reason: string } | {
+    available: true
+    attempts: number | null
+    remaining: number
+    dispatches: number
+    http: number
+    http_coverage: [number, number]
+    ranking_status: string
+    ranking: string[] | null
+    wall_ms: number | null
+    active_ms: number | null
+    wait_ms: number | null
+    usage: {
+      requests: number
+      known: {total?: number}
+      coverage: {total: [number, number] | null; cost: [number, number] | null}
+    }
+  }
   target?: Snapshot
   invalidEvidence?: boolean
   resume?: {

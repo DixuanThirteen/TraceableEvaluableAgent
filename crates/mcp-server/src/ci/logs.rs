@@ -195,10 +195,11 @@ fn excerpt(raw: &str, steps: &[Value], q: &LogQuery) -> Result<(Vec<Value>, bool
 
 impl GitHub {
     async fn fetch_log(&self, repo: &str, job: u64) -> Result<(String, bool), &'static str> {
+        use crate::meter::MeasuredRequest;
         let mut response = self
             .client
             .get(format!("{}/repos/{repo}/actions/jobs/{job}/logs", self.api))
-            .send()
+            .measured_send()
             .await
             .map_err(|_| "unavailable")?;
         if response.status() == StatusCode::FOUND {
@@ -213,7 +214,7 @@ impl GitHub {
                 .map_err(|_| "unavailable")?
                 .client
                 .get(link)
-                .send()
+                .measured_send()
                 .await
                 .map_err(|_| "unavailable")?;
         }

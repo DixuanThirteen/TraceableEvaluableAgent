@@ -95,9 +95,21 @@ def chat_messages(
 
 async def _reply(config: ModelConfig, messages: list[dict], execution: dict) -> dict:
     async with model_client(config) as client:
-        return await complete(
-            client, {**config.parameters(), "messages": messages}, start_call(execution)
+        from . import observation
+
+        call = start_call(execution)
+        start = observation.begin(
+            call, "followup" if execution.get("evidenceTaskIds") else "chat"
         )
+        status = "failed"
+        try:
+            result = await complete(
+                client, {**config.parameters(), "messages": messages}, call
+            )
+            status = "succeeded"
+            return result
+        finally:
+            observation.end(call, start, status)
 
 
 def ask_model(

@@ -40,37 +40,46 @@ impl Releases {
         annotations(read_only_hint = true)
     )]
     async fn list_releases(&self, Parameters(q): Parameters<ListQuery>) -> CallToolResult {
-        tool_result(self.github.list_releases(q).await)
+        traceable_mcp_server::meter::measure(async {
+            tool_result(self.github.list_releases(q).await)
+        })
+        .await
     }
     #[tool(
         description = "核对两个提交间的变更、合并 PR 和明确引用的 Issue。",
         annotations(read_only_hint = true)
     )]
     async fn list_release_changes(&self, Parameters(q): Parameters<RangeQuery>) -> CallToolResult {
-        let result = self.github.list_release_changes(&q).await;
-        if let Ok(data) = &result
-            && let Ok(mut slot) = self.cache.lock()
-        {
-            *slot = Some((q, data.clone()));
-        }
-        tool_result(result)
+        traceable_mcp_server::meter::measure(async {
+            let result = self.github.list_release_changes(&q).await;
+            if let Ok(data) = &result
+                && let Ok(mut slot) = self.cache.lock()
+            {
+                *slot = Some((q, data.clone()));
+            }
+            tool_result(result)
+        })
+        .await
     }
     #[tool(
         description = "从已核实的区间证据生成分组 Markdown 草稿。",
         annotations(read_only_hint = true)
     )]
     async fn draft_changelog(&self, Parameters(q): Parameters<RangeQuery>) -> CallToolResult {
-        let cached = self
-            .cache
-            .lock()
-            .ok()
-            .and_then(|mut slot| slot.take())
-            .filter(|(query, _)| query == &q);
-        let data = match cached {
-            Some((_, data)) => Ok(data),
-            None => self.github.list_release_changes(&q).await,
-        };
-        tool_result(data.map(draft))
+        traceable_mcp_server::meter::measure(async {
+            let cached = self
+                .cache
+                .lock()
+                .ok()
+                .and_then(|mut slot| slot.take())
+                .filter(|(query, _)| query == &q);
+            let data = match cached {
+                Some((_, data)) => Ok(data),
+                None => self.github.list_release_changes(&q).await,
+            };
+            tool_result(data.map(draft))
+        })
+        .await
     }
     #[tool(
         description = "只按一次性批准的最终内容创建 GitHub Release 并回查。",
@@ -85,15 +94,18 @@ impl Releases {
         Parameters(q): Parameters<CreateQuery>,
         ctx: RequestContext<RoleServer>,
     ) -> CallToolResult {
-        let Some(approval) = &self.approval else {
-            return tool_result(Err("只读模式禁止写入。".into()));
-        };
-        tool_result(
-            self.github
-                .create_release(q, approval, serde_json::json!(ctx.meta), || {
-                    ctx.ct.is_cancelled()
-                })
-                .await,
-        )
+        traceable_mcp_server::meter::measure(async {
+            let Some(approval) = &self.approval else {
+                return tool_result(Err("只读模式禁止写入。".into()));
+            };
+            tool_result(
+                self.github
+                    .create_release(q, approval, serde_json::json!(ctx.meta), || {
+                        ctx.ct.is_cancelled()
+                    })
+                    .await,
+            )
+        })
+        .await
     }
 }

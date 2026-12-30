@@ -13,7 +13,7 @@ from mcp.server.stdio import stdio_server
 
 from .approval import WriteVerifier
 from .catalog import NOTIFY_NAMES, NOTIFY_TOOLS, QueryError
-from .notifications import execute
+from .notifications import execute, outbound
 
 
 async def serve():
@@ -55,9 +55,10 @@ async def serve():
             raise ValueError("无有效审批。")
         database = Path(sys.argv[sys.argv.index("--database") + 1])
         try:
-            return execute(database, name, arguments, meta["id"])
+            outbound.set([])
+            data = execute(database, name, arguments, meta["id"])
         except QueryError:
-            return {
+            data = {
                 "id": meta["id"],
                 "name": name,
                 "repository": arguments["repository"],
@@ -68,6 +69,16 @@ async def serve():
                 "service_receipt": "",
                 "status": "failed",
             }
+
+        return types.CallToolResult(
+            content=[
+                types.TextContent(
+                    type="text", text=json.dumps(data, ensure_ascii=False)
+                )
+            ],
+            structuredContent=data,
+            _meta={"traceable/http": outbound.get()},
+        )
 
     # 直接共享 UTF-8 文本流，避免 SDK 临时包装器析构时关闭冻结程序的标准输出。
     async with stdio_server(

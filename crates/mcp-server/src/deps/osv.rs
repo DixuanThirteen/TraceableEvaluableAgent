@@ -128,12 +128,13 @@ async fn query(q: &AdvisoryQuery, name: &str) -> Option<Value> {
     if origin.starts_with("http://") {
         builder = builder.no_proxy();
     }
+    use crate::meter::MeasuredRequest;
     let response = builder
         .build()
         .ok()?
         .post(format!("{origin}/v1/query"))
         .json(&json!({"package":{"ecosystem":q.ecosystem,"name":name},"version":q.version}))
-        .send()
+        .measured_send()
         .await
         .ok()?;
     if response.status() != reqwest::StatusCode::OK {

@@ -1,4 +1,5 @@
 use super::*;
+use crate::meter::MeasuredRequest;
 use hmac::{Hmac, Mac};
 use serde::Serialize;
 use sha2::Sha256;
@@ -139,7 +140,7 @@ impl GitHub {
                 self.api, q.repository, q.job_id
             ))
             .json(&json!({}))
-            .send()
+            .measured_send()
             .await
             .map_err(|_| unknown)?;
         match response.status().as_u16() {
