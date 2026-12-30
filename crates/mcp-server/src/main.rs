@@ -46,13 +46,16 @@ impl Tools {
         annotations(read_only_hint = true)
     )]
     async fn get_pr_overview(&self, Parameters(query): Parameters<PrQuery>) -> CallToolResult {
-        let result = self.github.overview(query).await.map(|(data, verified)| {
-            if let Ok(mut previous) = self.verified.lock() {
-                *previous = Some(verified);
-            }
-            data
-        });
-        tool_result(result)
+        traceable_mcp_server::meter::measure(async {
+            let result = self.github.overview(query).await.map(|(data, verified)| {
+                if let Ok(mut previous) = self.verified.lock() {
+                    *previous = Some(verified);
+                }
+                data
+            });
+            tool_result(result)
+        })
+        .await
     }
 
     #[tool(
@@ -60,7 +63,8 @@ impl Tools {
         annotations(read_only_hint = true)
     )]
     async fn list_pr_files(&self, Parameters(query): Parameters<FileQuery>) -> CallToolResult {
-        tool_result(self.github.files(query).await)
+        traceable_mcp_server::meter::measure(async { tool_result(self.github.files(query).await) })
+            .await
     }
 
     #[tool(
@@ -71,9 +75,12 @@ impl Tools {
         &self,
         Parameters(query): Parameters<CommentQuery>,
     ) -> CallToolResult {
-        // 取出后立即释放锁，网络请求期间无需持锁。未取到时由客户端重新核验。
-        let verified = self.verified.lock().ok().and_then(|mut slot| slot.take());
-        tool_result(self.github.comments(query, verified).await)
+        traceable_mcp_server::meter::measure(async {
+            // 取出后立即释放锁，网络请求期间无需持锁。未取到时由客户端重新核验。
+            let verified = self.verified.lock().ok().and_then(|mut slot| slot.take());
+            tool_result(self.github.comments(query, verified).await)
+        })
+        .await
     }
 
     #[tool(
@@ -84,7 +91,10 @@ impl Tools {
         &self,
         Parameters(query): Parameters<SearchQuery>,
     ) -> CallToolResult {
-        tool_result(self.github.search_work_items(query).await)
+        traceable_mcp_server::meter::measure(async {
+            tool_result(self.github.search_work_items(query).await)
+        })
+        .await
     }
 
     #[tool(
@@ -92,7 +102,8 @@ impl Tools {
         annotations(read_only_hint = true)
     )]
     async fn get_issue(&self, Parameters(query): Parameters<IssueQuery>) -> CallToolResult {
-        tool_result(self.github.issue(query).await)
+        traceable_mcp_server::meter::measure(async { tool_result(self.github.issue(query).await) })
+            .await
     }
 
     #[tool(
@@ -100,7 +111,8 @@ impl Tools {
         annotations(read_only_hint = true)
     )]
     async fn get_commit(&self, Parameters(query): Parameters<CommitQuery>) -> CallToolResult {
-        tool_result(self.github.commit(query).await)
+        traceable_mcp_server::meter::measure(async { tool_result(self.github.commit(query).await) })
+            .await
     }
 
     #[tool(
@@ -111,7 +123,10 @@ impl Tools {
         &self,
         Parameters(query): Parameters<HistoryQuery>,
     ) -> CallToolResult {
-        tool_result(self.github.path_commits(query).await)
+        traceable_mcp_server::meter::measure(async {
+            tool_result(self.github.path_commits(query).await)
+        })
+        .await
     }
 }
 

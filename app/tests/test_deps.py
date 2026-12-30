@@ -400,7 +400,13 @@ def test_agent_chain(api, history, monkeypatch, pr):
         tools = agent.complete.await_args_list[0].args[1]["tools"]
         assert [t["function"]["name"] for t in tools] == ["diff_lockfile"]
         params = tools[0]["function"]["parameters"]
-        assert set(params["properties"]) == {"manifest_path", "page", "pr_number"}
+        assert set(params["properties"]) == {
+            "manifest_path",
+            "page",
+            "pr_number",
+            "tool_ranking",
+        }
+        assert params["properties"]["tool_ranking"]["maxItems"] == 1
         assert params["properties"]["pr_number"]["enum"] == [42]
     for name, args in [
         ("inspect_dependencies", {"sha": "c" * 40, "manifest_path": MANIFEST}),

@@ -282,6 +282,7 @@ def claim(history, reply, thread, full, config, started):
                 interaction=s["interaction"],
                 version_id=s["version"],
                 wait_ms=round(s["waited"] * 1000),
+                interval_ms=round(duration * 1000),
                 operation_id=s["audit"].get("id"),
                 tool=s["audit"].get("name"),
                 attempt=last["attempt"],
@@ -353,6 +354,7 @@ def claim(history, reply, thread, full, config, started):
             raise QueryError("历史证据已变化。") from exc
         # 启动开销只算在本次运行段，不能同时再计入等待。
         duration = max(0, now - s["since"] - (monotonic() - started))
+        s["interval"] = duration
         s["waited" if s["initial"] > 2 else "used"] += duration
         if not db.execute(
             """UPDATE tasks SET status='running',owner_pid=?,detail='' WHERE id=?

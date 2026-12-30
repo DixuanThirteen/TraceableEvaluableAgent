@@ -25,6 +25,16 @@ def _parser() -> argparse.ArgumentParser:
         help="SQLite 文件，默认为项目下的 data/local/history.sqlite3",
     )
     commands = parser.add_subparsers(dest="command", required=True)
+    audit = commands.add_parser("audit", help="只读复算任务，按需导出脱敏文件")
+    audit.add_argument("id")
+    audit.add_argument("--export", type=Path)
+    replay = commands.add_parser("replay", help="离线复算脱敏文件")
+    replay.add_argument("source", type=Path)
+    for sub in (audit, replay):
+        sub.add_argument(
+            "--rates", type=Path, help="本地模型费率 JSON，单价按每百万 token"
+        )
+
     resume = commands.add_parser("resume", help="继续指定的命令行任务")
     resume.add_argument("id")
     resume.add_argument("--full", action="store_true")
@@ -252,6 +262,32 @@ def main() -> int:
         sys.stdout.reconfigure(encoding="utf-8")
     args = _parser().parse_args()
     try:
+        if args.command in ("audit", "replay"):
+            from . import audit
+
+            try:
+                rates = json.loads(args.rates.read_text("utf8")) if args.rates else None
+                if args.command == "audit":
+                    task = audit.read(args.database, args.id)
+                    data = audit.report(task, rates)
+                    if args.export:
+                        payload = json.dumps(
+                            audit.package(task), ensure_ascii=False, indent=2
+                        )
+                        with args.export.open("x", encoding="utf8") as target:
+                            target.write(payload)
+                else:
+                    data = audit.replay(args.source, rates)
+            except (
+                KeyError,
+                TypeError,
+                AttributeError,
+                IndexError,
+                RecursionError,
+            ) as exc:
+                raise ValueError("复算记录或费率文件格式无效。") from exc
+            print(json.dumps(data, ensure_ascii=False, indent=2))
+            return 0
         if args.command == "tools":
             from .services import catalog_modules
 

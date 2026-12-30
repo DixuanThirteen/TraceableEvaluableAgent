@@ -8,9 +8,16 @@ from pathlib import Path
 from typing import Self
 from uuid import uuid4
 
-from . import checkpoints, recovery, storage, threads
+from . import (
+    checkpoints,
+    evidence,
+    observation,
+    orchestration,
+    recovery,
+    storage,
+    threads,
+)
 from .catalog import QueryError
-from .model_config import redact_text
 from .orchestration import terminal
 from .replies import public_event, visible_reply
 from .runtime import runtime_path
@@ -86,10 +93,8 @@ _TERMINAL = {"succeeded", "failed", "timeout", "cancelled", "interrupted"}
 
 
 def _redact(value, secret, *, redact_keys=True):
-    if not secret:
-        return value
     if isinstance(value, str):
-        return redact_text(value, secret)
+        return observation.clean(value, secret)
     if isinstance(value, dict):
         return {
             (_redact(key, secret) if redact_keys else key): _redact(
@@ -268,7 +273,18 @@ class History:
             public_event(kind, payload), secret, redact_keys=kind != "tool_result"
         )
         # 用一条 SQL 同时检查状态并写入，防止另一连接在检查和写入之间取消任务。
-        with self._db:
+        if (
+            kind == "model_request"
+            and execution
+            and execution.get("trace", {}).get("format") == 2
+        ):
+            # 工具消息与结果事件同源。用调用编号引用，避免把大日志复制进每一轮请求。
+            saved["messages"] = [
+                {**m, "content": "[见工具结果]"} if m.get("role") == "tool" else m
+                for m in saved.get("messages", [])
+            ]
+        encoded = evidence.encode(observation.clean(saved))
+        with evidence.staged(self._db, self.path) as created, self._db:
             if kind == "write_dispatched" and payload.get("name") == "create_release":
                 # 多个桌面/CLI 进程可能同时通过远端预检。登记派发时按仓库和标签互斥。
                 self._db.execute("BEGIN IMMEDIATE")
@@ -283,16 +299,25 @@ class History:
                 ).fetchone()
                 if duplicate:
                     raise QueryError("该仓库的同名标签正在发布，已阻止重复提交。")
+            if kind == "tool_result":
+                self._db.execute("BEGIN IMMEDIATE")
+                if not self._db.execute(
+                    "SELECT 1 FROM tasks WHERE id=? AND status='running'", (task_id,)
+                ).fetchone():
+                    return False
+                encoded = evidence.save(self.path, encoded, created)
             write = self._db.execute(
                 """INSERT INTO events(task_id, kind, payload, elapsed_ms)
                    SELECT id, ?, ?, ? FROM tasks WHERE id = ? AND status = 'running'""",
                 (
                     kind,
-                    json.dumps(saved, ensure_ascii=False),
+                    encoded,
                     elapsed_ms,
                     task_id,
                 ),
             )
+            if write.rowcount and kind == "tool_result":
+                evidence.index(self._db, write.lastrowid, encoded)
             # 与事件一起提交调用情况，进程中断仍可回放，终态后的迟到回复不再计入。
             if write.rowcount and execution is not None:
                 self._db.execute(
@@ -437,6 +462,31 @@ class History:
                         ),
                     ),
                 )
+                trace = task.get("trace", {})
+                if trace.get("format") == 2:
+                    for kind in ("evidence", "reconciled"):
+                        index = trace["event_count"]
+                        orchestration.event(
+                            trace,
+                            kind,
+                            task.get("elapsed_ms"),
+                            node="reconcile",
+                            round=trace["events"][-1]["round"],
+                            tool=audit["name"],
+                            operation_id=audit["id"],
+                            event_index=index,
+                            status=receipt["delivery"],
+                            remaining=trace["remaining"],
+                            attempt=trace["events"][-1]["attempt"],
+                        )
+                        trace["event_count"] += 1
+                    db.execute(
+                        "UPDATE model_executions SET execution=? WHERE task_id=?",
+                        (
+                            _encoded({**task["execution"], "trace": trace}, None),
+                            task_id,
+                        ),
+                    )
         return self.get(task_id)
 
     def recent(self, limit: int = 20) -> list[dict]:
@@ -562,21 +612,35 @@ class History:
             "SELECT kind, payload, elapsed_ms FROM events WHERE task_id = ? ORDER BY id",
             (task_id,),
         )
+        problems = []
+
+        def decode(kind, payload, seq):
+            data = json.loads(payload)
+            if kind == "tool_result":
+                try:
+                    return evidence.resolve(self.path, data)
+                except evidence.EvidenceError as error:
+                    problems.append({"event": seq, "error": str(error)})
+                    return {"unavailable": True}
+            return public_event(kind, data)
+
         task = {
             **_task(row),
             "events": [
                 {
                     "kind": kind,
-                    "payload": public_event(kind, json.loads(payload)),
+                    "payload": decode(kind, payload, seq),
                     "elapsed_ms": elapsed,
                 }
-                for kind, payload, elapsed in events
+                for seq, (kind, payload, elapsed) in enumerate(events, 1)
             ],
         }
+        if problems:
+            task.update(invalidEvidence=True, evidenceErrors=problems)
         # 核验结果仅随本次读取返回，不能将历史中自带的标志当作可信来源。
         if task["status"] == "paused":
             state = checkpoints.load(self._db, task_id)
-            if state:
+            if state and not problems:
                 task["resume"] = checkpoints.public(state)
         steps = task["events"]
         if (
@@ -602,4 +666,23 @@ class History:
             else:
                 if target:
                     task["target"] = target
+        if task.get("trace", {}).get("format") == 2:
+            from .audit import report
+
+            try:
+                totals = report(task)
+                totals.pop("tree", None)
+                task["audit"] = totals
+            except (
+                KeyError,
+                IndexError,
+                ValueError,
+                TypeError,
+                AttributeError,
+                RecursionError,
+            ):
+                task["audit"] = {
+                    "available": False,
+                    "reason": "执行记录不完整，无法可靠复算",
+                }
         return task

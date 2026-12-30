@@ -211,6 +211,20 @@ def _report_usage(call: dict, reply, api_key: str) -> None:
         count = getattr(usage, field, None)
         if type(count) is int and 0 <= count < 2**53:
             call[key] = count
+        elif count is not None:
+            call["usage_invalid"] = True
+    if any(
+        call.get(k) is not None
+        for k in ("promptTokens", "completionTokens", "totalTokens")
+    ):
+        call["usage_source"] = "provider"
+    for key, detail, field in (
+        ("cachedTokens", "prompt_tokens_details", "cached_tokens"),
+        ("reasoningTokens", "completion_tokens_details", "reasoning_tokens"),
+    ):
+        count = getattr(getattr(usage, detail, None), field, None)
+        if type(count) is int and 0 <= count < 2**53:
+            call[key] = count
 
 
 async def complete(client, request: dict, call: dict) -> dict:
@@ -260,6 +274,9 @@ async def complete(client, request: dict, call: dict) -> dict:
     except APIConnectionError:
         message = "无法连接模型服务，请检查网络和 API 地址。"
     except APIStatusError as error:
+        call["http_status"] = error.status_code
+        if error.status_code in (400, 422) and "tool_ranking" in str(error):
+            call["unsupported_ranking"] = True
         message = f"模型服务返回 HTTP {error.status_code}。"
         if error.status_code in (400, 422):
             if "reasoning_effort" in request or "extra_body" in request:

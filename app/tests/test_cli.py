@@ -506,7 +506,7 @@ def test_off_sampling_usage_and_chat_history(
     llm_chat.main()
     reply = json.loads(capsys.readouterr().out)
     assert reply["answer"] == "模拟模型摘要"
-    assert reply["execution"] == {
+    assert measured(reply["execution"], "chat") == {
         **fields["generation"],
         "evidenceTaskIds": [],
         "model": "generic",
@@ -517,6 +517,7 @@ def test_off_sampling_usage_and_chat_history(
                 "promptTokens": 45,
                 "completionTokens": 12,
                 "totalTokens": 57,
+                "reasoningTokens": 7,
             }
         ],
     }
@@ -574,9 +575,10 @@ def test_unsupported_effort_reports_safe_error_without_replaying_failure(
             "SELECT execution FROM model_executions WHERE failed_thread_id='retry'"
         ).fetchone()
     connection.close()
-    assert json.loads(stored)["calls"] == [
+    assert measured(json.loads(stored), "chat", "failed")["calls"] == [
         {
             "model": "generic",
+            "http_status": 400,
             "promptTokens": None,
             "completionTokens": None,
             "totalTokens": None,
@@ -647,7 +649,7 @@ def test_desktop_snapshot_and_redacted_history(
         finally:
             os.close(write_fd)
         assert task["status"] == "succeeded"
-        assert task["detail"] == "模拟模型摘要Bearer [REDACTED]"
+        assert task["detail"] == "模拟模型摘要[REDACTED]"
         assert [
             e["payload"]["model"]
             for e in task["events"]
@@ -775,8 +777,8 @@ def test_cli_query_then_reopen_history(apis, command, monkeypatch, tmp_path):
             expected.add("page")
         if fn["name"] == "list_pr_comments":
             expected.add("scope")
-        assert set(fn["parameters"]["properties"]) == expected
-        assert fn["parameters"]["required"] == ["pr_number"]
+        assert set(fn["parameters"]["properties"]) == expected | {"tool_ranking"}
+        assert fn["parameters"]["required"] == ["pr_number", "tool_ranking"]
         assert fn["parameters"]["additionalProperties"] is False
     assert second["messages"][-1]["tool_call_id"] == "call-1"
     assert second["messages"][-2]["reasoning_content"] == "internal-reasoning"
@@ -792,7 +794,7 @@ def test_cli_query_then_reopen_history(apis, command, monkeypatch, tmp_path):
         task = json.loads(command("show", task_id))
         assert task["status"] == status
         assert task["elapsed_ms"] >= 0
-        assert task["execution"] == {
+        assert measured(task["execution"], "decision") == {
             "model": "mock-model",
             "thinking": "default",
             "timeoutSeconds": 45,
@@ -940,3 +942,26 @@ def test_live_followup_after_two_chat_turns(apis, tmp_path, monkeypatch, capsys)
         ]["state"]
         == "merged"
     )
+
+
+def measured(execution, purpose, status="succeeded"):
+    calls = execution["calls"]
+    assert len({c["request_id"] for c in calls}) == len(calls)
+    for c in calls:
+        assert c["request_id"] and c["purpose"] == purpose
+        assert c["duration_ms"] >= 0 and c["ended_ms"] >= c["started_ms"]
+        assert c["status"] == status
+        assert c["usage_source"] == ("unknown" if status == "failed" else "provider")
+    fields = {
+        "request_id",
+        "purpose",
+        "duration_ms",
+        "started_ms",
+        "ended_ms",
+        "status",
+        "usage_source",
+    }
+    return {
+        **execution,
+        "calls": [{k: v for k, v in c.items() if k not in fields} for c in calls],
+    }

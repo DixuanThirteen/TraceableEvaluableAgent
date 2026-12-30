@@ -8,7 +8,16 @@ from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from time import monotonic
 
-from . import checkpoints, ci, deps, knowledge, notifications, orchestration, release
+from . import (
+    checkpoints,
+    ci,
+    deps,
+    knowledge,
+    notifications,
+    observation,
+    orchestration,
+    release,
+)
 from .approval import validate_write
 from .catalog import (
     CI_NAMES,
@@ -93,6 +102,7 @@ class Run:
     ):
         self.history = history
         self.started = self.last = started
+        self.queue_ms = max(0, round((monotonic() - started) * 1000))
         self.progress = progress
         # 在首次进度通知前固定整套环境配置。配置错误仍按原流程保留失败记录。
         try:
@@ -140,6 +150,8 @@ class Run:
                 setattr(
                     self, "selected_run" if key == "selected" else key, self.saved[key]
                 )
+            trace = self.execution["trace"]
+            trace["segment"] = trace.get("segment", 1) + 1
             self.wait_version = self.saved["interaction"]
             self.started -= self.saved["used"]
             return
@@ -162,7 +174,16 @@ class Run:
                 "config_version": hashlib.sha256(public_config.encode()).hexdigest()[
                     :16
                 ],
-                "template": "0.3.1",
+                "template": "0.3.2",
+                "format": 2,
+                "build": "0.3.2",
+                "started_ms": round(
+                    (checkpoints.time() - (monotonic() - started)) * 1000
+                ),
+                "segment": 1,
+                "queue_ms": self.queue_ms,
+                "retrieval": "disabled",
+                "experiment": "unscored" if experiment else "not_applicable",
                 "events": [],
             }
 
@@ -191,7 +212,13 @@ class Run:
                 )
             if checkpoint and execution:
                 execution["trace"]["events"][-1].update(
-                    version_id=checkpoint["version"], wait_ms=round(self.waited * 1000)
+                    version_id=checkpoint["version"],
+                    wait_ms=round(self.waited * 1000),
+                    checkpoint_format=checkpoint["format"],
+                    deadline_ms=round(checkpoint["deadline"] * 1000),
+                    remaining_ms=round(
+                        (checkpoint["limit"] - checkpoint["used"]) * 1000
+                    ),
                 )
             if not self.history.event(
                 self.task_id,
@@ -456,7 +483,22 @@ async def _read(run, session, name, arguments, before):
                 or run.remaining <= run.reserved
                 or monotonic() + delay >= run.started + run.limit
             ):
+                if dispatched and run.execution:
+                    trace = run.execution["trace"]
+                    orchestration.event(
+                        trace,
+                        "read_failure",
+                        round((monotonic() - run.started) * 1000),
+                        node=run.node,
+                        round=run.round,
+                        tool=name,
+                        remaining=run.remaining - run.reserved,
+                        status="failed",
+                        error="read",
+                        http=observation.http_requests.get(),
+                    )
                 raise
+            run.active_tool = name
             run.record(
                 "read_retry",
                 {
@@ -511,6 +553,7 @@ async def _query(run: Run, question: str, github_token: str | None, review=None)
                 "version": run.version,
                 "interaction": run.wait_version,
                 "waited_ms": round(run.waited * 1000),
+                "interval_ms": round(run.saved.get("interval", 0) * 1000),
                 "remaining": run.remaining - run.reserved,
                 "reason": run.saved["kind"],
             },
@@ -568,7 +611,7 @@ async def _query(run: Run, question: str, github_token: str | None, review=None)
         )
     messages = [
         {"role": "system", "content": instructions},
-        {"role": "user", "content": question},
+        {"role": "user", "content": observation.clean(question, run.config.api_key)},
     ]
     async with connect(
         run.config,
@@ -613,7 +656,7 @@ async def _query(run: Run, question: str, github_token: str | None, review=None)
             if "rerun_job" not in allowed:
                 messages[0][
                     "content"
-                ] += " 本次只能读取，重跑还需要有 Actions 写权限的 GitHub 令牌。"
+                ] += " 本次 GitHub Actions 只读，不能重跑。独立的通知请求在取证后按工具清单提交审批。"
         elif release_query:
             allowed = RELEASE_NAMES - {"create_release"}
             if (
@@ -699,7 +742,29 @@ async def _query(run: Run, question: str, github_token: str | None, review=None)
         run.node = "candidates"
         run.manifest = checkpoints.digest([tools, session.modules])
         if run.saved and run.saved["manifest"] != run.manifest:
-            raise QueryError("工具清单或权限已变化，无法继续。")
+            # 0.3.1 与本版的业务清单相同。仅允许内置服务版本号变化，逐字段复核其余清单。
+            previous_modules = [
+                {
+                    **module,
+                    "tools": [{**tool, "version": "0.3.1"} for tool in module["tools"]],
+                }
+                for module in session.modules
+            ]
+            if (
+                run.execution["trace"].get("format") is not None
+                or any(
+                    t["version"] != "0.3.2" for m in session.modules for t in m["tools"]
+                )
+                or run.saved["manifest"]
+                != checkpoints.digest([tools, previous_modules])
+            ):
+                raise QueryError("工具清单或权限已变化，无法继续。")
+        run.tool_versions = {
+            t["name"]: t.get("version")
+            for m in session.modules
+            for t in m.get("tools", [])
+            if "name" in t
+        }
         run.record("mcp_ready", ready)
         overview = files = None
         private_contents = set()
@@ -739,7 +804,14 @@ async def _query(run: Run, question: str, github_token: str | None, review=None)
             return {
                 "question": checkpoints.digest(question),
                 "reads": sorted(reads),
-                "messages": [public_message(m) for m in messages[2:]],
+                "messages": [
+                    (
+                        {**m, "content": None}
+                        if m.get("role") == "tool"
+                        else public_message(m)
+                    )
+                    for m in messages[2:]
+                ],
                 "actions": actions,
                 "missing": sorted(missing or []),
                 "field": field,
@@ -794,15 +866,41 @@ async def _query(run: Run, question: str, github_token: str | None, review=None)
 
         async def select():
             nonlocal reply, calls
+            offered = (
+                observation.ranking_schema(turn_tools)
+                if not run.execution["calls"]
+                else turn_tools
+            )
             request = {
                 **run.config.parameters(),
-                "messages": run.config.fit_messages(messages.copy(), turn_tools),
-                "tools": turn_tools,
+                "messages": run.config.fit_messages(messages.copy(), offered),
+                "tools": offered,
             }
-            call = start_call(run.execution)
-            # History 在写入前过滤内部推理。工具回合需要的原文仅保留在内存。
-            run.record("model_request", request)
-            reply = await complete(client, request, call)
+            # 同一轮至多一次明确的服务端拒绝重试。超时和送达未知的请求不重发。
+            unsupported = False
+            for index in range(2):
+                call = start_call(run.execution)
+                identity = f"{run.task_id}:m{run.round}"
+                if index:
+                    call["retry_of"] = identity
+                    identity += ":retry"
+                began = observation.begin(call, "decision", identity)
+                run.record("model_request", request)
+                status = "failed"
+                try:
+                    reply = await complete(client, request, call)
+                    status = "succeeded"
+                    break
+                except QueryError:
+                    if index:
+                        raise
+                    if call.get("unsupported_ranking") and offered is not turn_tools:
+                        request["tools"] = turn_tools
+                        unsupported = True
+                    elif not run.durable or call.get("http_status") != 503:
+                        raise
+                finally:
+                    observation.end(call, began, status)
             if reply.get("content"):
                 reply["content"] = visible_reply(reply["content"])
                 for content in private_contents:
@@ -811,7 +909,15 @@ async def _query(run: Run, question: str, github_token: str | None, review=None)
             orchestration.record(
                 run,
                 "proposal",
-                {"proposed": orchestration.proposal_names(calls)},
+                {
+                    "proposed": orchestration.proposal_names(calls),
+                    **observation.decisions(calls, turn_available),
+                    **(
+                        {"ranking_status": "unsupported", "ranking": None}
+                        if unsupported
+                        else {}
+                    ),
+                },
                 round((monotonic() - run.started) * 1000),
             )
             return calls != []
@@ -978,6 +1084,7 @@ async def _query(run: Run, question: str, github_token: str | None, review=None)
                 run.record("tool_request", request)
 
             result = await _read(run, session, name, arguments, before_call)
+            result = observation.clean(result, run.config.api_key)
             if ci_query or deps_query:
                 try:
                     if deps_query:
@@ -1140,7 +1247,17 @@ async def _query(run: Run, question: str, github_token: str | None, review=None)
         if run.saved:
             saved = run.saved
             previous.extend(saved["previous"])
-            messages.extend(saved["messages"])
+            results = iter(previous)
+            for message in saved["messages"]:
+                if message.get("role") == "tool":
+                    result = next(results, None)
+                    if result is None:
+                        raise QueryError("恢复消息缺少工具证据。")
+                    message = {
+                        **message,
+                        "content": json.dumps(result, ensure_ascii=False),
+                    }
+                messages.append(message)
             reads.update(tuple(key) for key in saved["reads"])
             for data in previous:
                 if "overview" in data:

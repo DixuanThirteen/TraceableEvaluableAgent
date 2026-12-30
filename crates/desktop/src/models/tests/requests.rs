@@ -154,12 +154,20 @@ async fn chat_and_pr_send_separate_snapshots_without_persisting_keys() {
         assert_no_keys(answer.to_string().as_bytes());
         assert_eq!(answer["answer"], "本地模拟回复");
         assert_eq!(answer["execution"]["thinking"], "xhigh");
-        assert_eq!(
-            answer["execution"]["calls"],
-            json!([{
-                "model":"actual-model", "promptTokens":21, "completionTokens":7, "totalTokens":28
-            }])
-        );
+        let check_usage = |calls: &serde_json::Value, purpose: &str| {
+            assert_eq!(calls.as_array().unwrap().len(), 1);
+            let call = &calls[0];
+            assert_eq!(call["model"], "actual-model");
+            assert_eq!(call["promptTokens"], 21);
+            assert_eq!(call["completionTokens"], 7);
+            assert_eq!(call["totalTokens"], 28);
+            assert_eq!(call["purpose"], purpose);
+            assert_eq!(call["status"], "succeeded");
+            assert_eq!(call["usage_source"], "provider");
+            assert!(call["duration_ms"].is_u64());
+            assert!(call["request_id"].is_string());
+        };
+        check_usage(&answer["execution"]["calls"], "chat");
         let task = agent
             .query(
                 json!({"action":"query","repository":"foo/bar","question":"PR #1 改动？",
@@ -174,7 +182,11 @@ async fn chat_and_pr_send_separate_snapshots_without_persisting_keys() {
         assert_no_keys(task.to_string().as_bytes());
         assert_eq!(task["status"], "failed");
         assert_eq!(task["execution"]["thinking"], "max");
-        assert_eq!(task["execution"]["calls"], answer["execution"]["calls"]);
+        check_usage(&task["execution"]["calls"], "decision");
+        assert_ne!(
+            task["execution"]["calls"][0]["request_id"],
+            answer["execution"]["calls"][0]["request_id"]
+        );
         assert!(task["detail"].as_str().unwrap().contains("未调用工具"));
         models
             .access(|s, c| s.remove(c, pr_id.unwrap(), false))

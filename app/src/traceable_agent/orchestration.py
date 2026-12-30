@@ -1,7 +1,9 @@
 """图只传递控制信息。会话、原始回复和一次性审批只存在于当前 Run 的闭包中。"""
 
+from time import time_ns
 from typing import TypedDict
 
+from . import observation
 from .catalog import (
     CI_TOOLS,
     DEPS_TOOLS,
@@ -91,9 +93,85 @@ def event(trace, kind, elapsed, **fields):
     events = trace["events"]
     seq = len(events) + 1
     task = trace["task_id"]
+    if trace.get("format") == 2:
+        # prev 表示落库顺序，parent 表示调用关系。并行响应按调用者绑定。
+        parent = events[0]["id"] if events else None
+        tool = fields.get("tool")
+        related = {
+            "proposal": ("model_request",),
+            "validation": ("proposal",),
+            "model_reply": ("proposal", "model_request"),
+            "tool_request": ("read_retry", "validation"),
+            "write_dispatched": ("confirmed", "validation"),
+            "awaiting_confirmation": ("validation",),
+            "needs_number": ("validation",),
+            "confirmed": ("awaiting_confirmation",),
+            "declined": ("awaiting_confirmation", "needs_number", "needs_run"),
+            "resumed": (
+                "needs_run",
+                "needs_number",
+                "awaiting_confirmation",
+                "resume_failed",
+                "tool_result",
+            ),
+            "run_selected": ("needs_run",),
+            "tool_result": ("tool_request",),
+            "read_retry": ("tool_request",),
+            "read_failure": ("tool_request",),
+            "evidence": ("write_dispatched",),
+            "reconciled": ("write_dispatched",),
+            "model_request": ("resumed", "mcp_ready"),
+        }.get(kind, ())
+        for e in reversed(events):
+            if e["kind"] not in related:
+                continue
+            if tool and kind not in ("validation", "resumed") and e.get("tool") != tool:
+                continue
+            if (
+                fields.get("operation_id")
+                and e.get("operation_id")
+                and fields["operation_id"] != e["operation_id"]
+            ):
+                continue
+            parent = e["id"]
+            if kind == "tool_request" and e["kind"] == "read_retry":
+                fields.update(
+                    retry_of=e["attempt_id"],
+                    backoff_ms=max(0, elapsed - e["elapsed_ms"]),
+                )
+            if kind in (
+                "tool_request",
+                "read_retry",
+                "write_dispatched",
+                "confirmed",
+                "awaiting_confirmation",
+            ) and e.get("request_id"):
+                fields.setdefault("request_id", e["request_id"])
+            if e.get("call_id") and kind != "validation":
+                fields.setdefault("call_id", e["call_id"])
+            if kind in (
+                "tool_result",
+                "read_retry",
+                "read_failure",
+                "evidence",
+            ) and e.get("attempt_id"):
+                fields.update(attempt_id=e["attempt_id"], attempt=e["attempt"])
+                if elapsed is not None and e["elapsed_ms"] is not None:
+                    fields["duration_ms"] = max(0, elapsed - e["elapsed_ms"])
+            break
+        if tool in CATALOG:
+            fields["service"] = observation.SERVICES[tool]
+        if kind == "validation":
+            fields["call_id"] = f"{task}:c{seq}"
+        if kind in ("tool_request", "write_dispatched"):
+            fields.setdefault("call_id", f"{task}:c{seq}")
+            fields["attempt_id"] = f"{task}:a{seq}"
+        fields.update(
+            parent=parent, segment=trace.get("segment", 1), at_ms=time_ns() // 1000000
+        )
     events.append(
         dict(
-            version=1,
+            version=trace.get("format", 1),
             task_id=task,
             id=f"{task}/{seq}",
             seq=seq,
@@ -116,7 +194,7 @@ def validation(run, calls, status, elapsed):
             round=run.round,
             remaining=run.remaining - index if run.reserved else run.remaining,
             attempt=trace["limit"] - run.remaining + index,
-            request_id=f"{run.task_id}:m{run.round}",
+            request_id=run.execution["calls"][-1]["request_id"],
             tool=name,
             status=status,
         )
@@ -130,7 +208,38 @@ def record(run, kind, data, elapsed):
         trace["event_count"] = trace.get("event_count", 0) + 1
         extra["event_index"] = trace["event_count"] - 1
     if kind == "validated":
-        trace.update(scope=data, limit=run.remaining, timeout_seconds=run.limit)
+        trace.update(
+            scope=data,
+            limit=run.remaining,
+            timeout_seconds=run.limit,
+            budget_mode="extended" if run.remaining > 2 else "quick",
+        )
+    if kind == "mcp_ready":
+        extra.update(
+            manifest=run.manifest, versions=run.tool_versions, eligible=data["tools"]
+        )
+    if kind == "resumed":
+        extra.update(
+            version_id=data["version"],
+            wait_ms=data["waited_ms"],
+            interval_ms=data["interval_ms"],
+            interaction=data["interaction"],
+            reason=data["reason"],
+        )
+    if kind == "read_retry":
+        extra.update(
+            delay_ms=round(data["delay"] * 1000), retry=data["retry"], error="transient"
+        )
+    if kind in ("tool_result", "read_retry", "evidence"):
+        extra["http"] = observation.http_requests.get()
+        if (
+            kind == "evidence"
+            and data.get("name") in observation.catalog.NOTIFY_NAMES
+            and (data.get("target") == "desktop" or data.get("name") != "send_message")
+        ):
+            extra["http"] = []
+    if kind in ("error", "resume_failed"):
+        extra["error"] = "resume" if kind == "resume_failed" else "execution"
     if kind == "model_request":
         extra.update(
             candidates=[t["function"]["name"] for t in data["tools"]],
@@ -146,6 +255,7 @@ def record(run, kind, data, elapsed):
     if kind in ("run_selected", "declined", "confirmed"):
         extra["interaction"] = run.wait_version
     if kind in ("tool_request", "write_dispatched"):
+        observation.http_requests.set(None)
         run.active_tool = data["name"]
     if kind in ("tool_result", "evidence"):
         extra["source"] = data.get("source_url")
@@ -161,9 +271,12 @@ def record(run, kind, data, elapsed):
     ):
         extra["operation_id"] = data.get("id")
     if kind in ("model_request", "model_reply", "proposal"):
-        extra["request_id"] = f"{run.task_id}:m{run.round}"
+        call = run.execution["calls"][-1]
+        extra["request_id"] = call["request_id"]
+        if kind == "model_request" and "retry_of" in call:
+            extra["retry_of"] = call["retry_of"]
     if kind == "proposal":
-        extra["proposed"] = data["proposed"]
+        extra.update(data)
     status = data.get("status") if kind == "evidence" else None
     if kind == "tool_result":
         status = "incomplete" if data.get("incomplete") else "verified"
@@ -195,6 +308,10 @@ def terminal(execution, status, elapsed):
     last = trace["events"][-1]
     trace["stop_reason"] = "declined" if last["kind"] == "declined" else status
     trace["remaining"] = last["remaining"]
+    if trace.get("format") == 2:
+        trace["ended_ms"] = time_ns() // 1000000
+        duration = trace["ended_ms"] - trace["started_ms"]
+        trace["wall_ms"] = duration if duration >= 0 else None
     event(
         trace,
         "terminal",

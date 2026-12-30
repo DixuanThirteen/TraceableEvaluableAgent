@@ -110,6 +110,19 @@ async function openSource(commentId?: number, scope?: string) {
 
     <div v-show="!collapsed" class="result-content">
       <ExecutionPath ref="path" :key="task.id" :task="task" :target="target" />
+      <details v-if="task.audit" class="audit">
+        <summary>执行统计</summary>
+        <template v-if="task.audit.available">
+          <p>工具尝试 {{ task.audit.attempts ?? '未知' }} · 派发 {{ task.audit.dispatches }} · 剩余 {{ task.audit.remaining }}</p>
+          <p>已知 HTTP 请求 {{ task.audit.http }} · 派发覆盖 {{ task.audit.dispatches ? task.audit.http_coverage.join('/') : '不适用' }}</p>
+          <p>总经过 {{ task.audit.wall_ms ?? '未知' }} · 运行 {{ task.audit.active_ms ?? '未知' }} · 等待 {{ task.audit.wait_ms ?? '未知' }} 毫秒</p>
+          <p>模型请求 {{ task.audit.usage.requests }} · 已知 token {{ task.audit.usage.known.total ?? '未知' }}
+            · 用量覆盖 {{ task.audit.usage.coverage.total?.join('/') ?? '不适用' }}
+            · 费用覆盖 {{ task.audit.usage.coverage.cost?.join('/') ?? '不适用' }}</p>
+          <p>首次偏好 {{ task.audit.ranking_status === 'reported' ? task.audit.ranking?.join(' → ') : '无可核实排名' }}</p>
+        </template>
+        <p v-else>{{ task.audit.reason }}</p>
+      </details>
       <div class="summary" :class="task.status" aria-live="polite">
         <b v-if="task.status === 'succeeded'">回答摘要</b>
         <CircleAlert v-else :size="17" />
@@ -270,4 +283,10 @@ async function openSource(commentId?: number, scope?: string) {
   .file-row { gap: 9px; padding-inline: 12px; }
   .comment { padding: 12px; }
 }
+</style>
+
+<style scoped>
+.audit { font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
+.audit summary { cursor: pointer; padding: 6px 0; }
+.audit p { margin: 3px 0; }
 </style>

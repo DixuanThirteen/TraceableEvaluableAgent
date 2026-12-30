@@ -294,11 +294,12 @@ impl GitHub {
             "name":q.title, "body":q.body, "tag_name":q.tag,
             "target_commitish":q.target_sha, "draft":draft, "prerelease":prerelease
         });
+        use crate::meter::MeasuredRequest;
         let response = self
             .client
             .post(format!("{}/repos/{repo}/releases", self.api))
             .json(&payload)
-            .send()
+            .measured_send()
             .await
             .map_err(|_| UNKNOWN)?;
         match response.status().as_u16() {

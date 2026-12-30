@@ -12,6 +12,7 @@ import subprocess
 import sys
 import time
 from contextlib import closing, contextmanager
+from contextvars import ContextVar
 from datetime import datetime
 from pathlib import Path
 from uuid import uuid4
@@ -30,6 +31,7 @@ STATES = {
     "blocked": "授权或任务已变更，需重新审批",
     "sending": "投递中",
 }
+outbound = ContextVar("outbound", default=None)
 HOOK = r"https://open\.feishu\.cn/open-apis/bot/v2/hook/[a-zA-Z0-9-]{16,100}"
 ID = r"[0-9a-f]{32}"
 SCHEMA = """
@@ -399,13 +401,27 @@ def send_feishu(secret, message):
         sign = hmac.digest((stamp + "\n" + key).encode(), b"", "sha256")
         payload.update(timestamp=stamp, sign=base64.b64encode(sign).decode())
     with closing(http.client.HTTPSConnection("open.feishu.cn", timeout=8)) as client:
-        client.request(
-            "POST",
-            hook.removeprefix("https://open.feishu.cn"),
-            json.dumps(payload, ensure_ascii=False).encode(),
-            {"Content-Type": "application/json"},
-        )
-        response = client.getresponse()
+        started = time.monotonic_ns()
+        rows = outbound.get()
+        status = None
+        try:
+            client.request(
+                "POST",
+                hook.removeprefix("https://open.feishu.cn"),
+                json.dumps(payload, ensure_ascii=False).encode(),
+                {"Content-Type": "application/json"},
+            )
+            response = client.getresponse()
+            status = response.status
+        finally:
+            if rows is not None:
+                rows.append(
+                    {
+                        "seq": len(rows) + 1,
+                        "status": status,
+                        "ms": (time.monotonic_ns() - started) // 1000000,
+                    }
+                )
         if response.status != 200:
             return "unknown", "HTTP " + str(response.status)
         code = json.loads(response.read(16384)).get("code")

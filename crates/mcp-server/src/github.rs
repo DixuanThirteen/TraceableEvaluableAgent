@@ -4,6 +4,7 @@ mod commits;
 pub mod deps;
 mod details;
 pub mod docs;
+pub mod meter;
 pub mod release;
 mod work_items;
 pub use commits::{CommitQuery, HistoryQuery};
@@ -295,11 +296,12 @@ impl GitHub {
 
     async fn read_as(&self, path: &str, accept: &str) -> Result<Response, String> {
         let url = format!("{}/{path}", self.api);
+        use crate::meter::MeasuredRequest;
         let response = self
             .client
             .get(url)
             .header(header::ACCEPT, accept)
-            .send()
+            .measured_send()
             .await
             .map_err(|error| {
                 if error.is_timeout() {

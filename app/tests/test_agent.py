@@ -267,18 +267,22 @@ def test_combined_tool_selection_records_both_results(history, services):
         "comments",
     ]
     assert [e["kind"] for e in task["events"]].count("tool_result") == 2
-    assert (
-        task["execution"]["calls"]
-        == [
-            {
-                "model": "mock-model",
-                "promptTokens": None,
-                "completionTokens": None,
-                "totalTokens": None,
-            }
-        ]
-        * 2
+    calls = task["execution"]["calls"]
+    assert len({c["request_id"] for c in calls}) == 2
+    assert all(
+        c["status"] == "succeeded" and c["usage_source"] == "unknown" for c in calls
     )
+    assert [
+        {k: c[k] for k in ("model", "promptTokens", "completionTokens", "totalTokens")}
+        for c in calls
+    ] == [
+        {
+            "model": "mock-model",
+            "promptTokens": None,
+            "completionTokens": None,
+            "totalTokens": None,
+        }
+    ] * 2
 
 
 @pytest.mark.parametrize("mode", ["defaultOnly", "unsupported"])

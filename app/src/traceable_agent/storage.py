@@ -8,8 +8,15 @@ from uuid import uuid4
 
 from .recovery import restore_holds
 
-VERSION = 3
+VERSION = 4
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS evidence_files (
+    event_id INTEGER PRIMARY KEY REFERENCES events(id) ON DELETE CASCADE,
+    digest TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS evidence_digest ON evidence_files(digest);
+CREATE INDEX IF NOT EXISTS task_event_order ON events(task_id,id);
+
 CREATE TABLE IF NOT EXISTS checkpoints (
     task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
     version INTEGER NOT NULL,
@@ -88,6 +95,11 @@ def snapshot(path: Path, *, migration=False):
                     )
                     copy.execute("DELETE FROM checkpoints")
                     copy.execute("DELETE FROM pending_turns")
+                    from .evidence import inline_copy
+
+                    inline_copy(copy, path)
+                    copy.commit()
+                    copy.execute("VACUUM")
                 partial.rename(target)
             finally:
                 partial.unlink(missing_ok=True)
@@ -121,9 +133,15 @@ def check_tables(db, *, version=VERSION):
     required = base if version == 0 else known
     if version >= 2:
         required = known | {"task_owners"}
-    if version == VERSION:
+    if version >= 3:
         required = required | {"checkpoints"}
-    if not required <= tables or not tables <= known | {"task_owners", "checkpoints"}:
+    if version == VERSION:
+        required = required | {"evidence_files"}
+    if not required <= tables or not tables <= known | {
+        "task_owners",
+        "checkpoints",
+        "evidence_files",
+    }:
         raise StorageError("历史库结构不完整。")
     return tables
 
@@ -153,7 +171,7 @@ def initialize(db, path, schema):
         version = db.execute("PRAGMA user_version").fetchone()[0]
         if version == VERSION:
             return
-        if version not in (0, 1, 2):
+        if version not in (0, 1, 2, 3):
             raise StorageError("历史库版本不兼容，请使用对应版本的应用。")
         if db.execute("SELECT 1 FROM sqlite_schema").fetchone():
             check_tables(db, version=version)
