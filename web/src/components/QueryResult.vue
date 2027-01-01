@@ -8,6 +8,7 @@ import {
 import { discussionLabels, evidenceFor, fileLabel, formatTime, isResult, validatedNumber, taskState, type Task } from '../query'
 import OverviewPanel from './OverviewPanel.vue'
 import AnswerText from './AnswerText.vue'
+import TraceExplorer from './TraceExplorer.vue'
 import ExecutionPath from './ExecutionPath.vue'
 import ChangelogEditor from './ChangelogEditor.vue'
 import CopyText from './CopyText.vue'
@@ -27,6 +28,10 @@ const filter = ref('')
 const collapsed = ref(false)
 const panel = useTemplateRef('panel')
 const path = useTemplateRef('path')
+const explorer = useTemplateRef('explorer')
+function reveal(step: number) {
+  if (!explorer.value?.locate(step)) path.value?.locate(step)
+}
 const target = computed(() => {
   if (props.task.target) return props.task.target.kind === 'repository' ? props.task.repository : targetLabel(props.task.target)
   const number = validatedNumber(props.task)
@@ -109,7 +114,14 @@ async function openSource(commentId?: number, scope?: string) {
     </div>
 
     <div v-show="!collapsed" class="result-content">
+      <div v-if="task.needs_receipt" class="checks" role="status">
+        <b>结果待核对 · 请勿重复提交</b>
+        <p v-for="op in task.events.filter(e => e.kind === 'write_dispatched')" :key="String(op.payload.id)">
+          {{ op.payload.name }} · 操作 ID {{ op.payload.id }}
+        </p>
+      </div>
       <ExecutionPath ref="path" :key="task.id" :task="task" :target="target" />
+      <TraceExplorer ref="explorer" :task="task" @evidence="path?.locate($event)" />
       <details v-if="task.audit" class="audit">
         <summary>执行统计</summary>
         <template v-if="task.audit.available">
@@ -119,11 +131,14 @@ async function openSource(commentId?: number, scope?: string) {
           <p>模型请求 {{ task.audit.usage.requests }} · 已知 token {{ task.audit.usage.known.total ?? '未知' }}
             · 用量覆盖 {{ task.audit.usage.coverage.total?.join('/') ?? '不适用' }}
             · 费用覆盖 {{ task.audit.usage.coverage.cost?.join('/') ?? '不适用' }}</p>
+          <p>工具耗时（并行合并） {{ task.audit.tool_ms ?? '未知' }} ms · 退避 {{ task.audit.backoff_ms ?? '未知' }} ms</p>
+          <p v-for="(call, i) in task.audit.usage.details" :key="i">请求 {{ i+1 }} · 缓存 {{ call.cached ?? '未知' }} · 推理 {{ call.reasoning ?? '未知' }}
+            · 费用 {{ call.bill ? call.bill.amount + ' ' + call.bill.currency : call.estimate != null ? '估算 ' + call.estimate + ' ' + call.currency : '未知' }}</p>
           <p>首次偏好 {{ task.audit.ranking_status === 'reported' ? task.audit.ranking?.join(' → ') : '无可核实排名' }}</p>
         </template>
         <p v-else>{{ task.audit.reason }}</p>
       </details>
-      <div class="summary" :class="task.status" aria-live="polite">
+      <div tabindex="-1" class="summary" :class="task.status" aria-live="polite">
         <b v-if="task.status === 'succeeded'">回答摘要</b>
         <CircleAlert v-else :size="17" />
         <AnswerText v-if="task.status === 'succeeded' && task.detail" :text="task.detail" />
@@ -133,7 +148,7 @@ async function openSource(commentId?: number, scope?: string) {
         <b>已核对事实</b>
         <div v-for="fact in facts" :key="fact.step">
           <button @click="locate(fact.section)">{{ fact.label }}</button><span>{{ fact.text }}</span>
-          <button @click="path?.locate(fact.step)">来源 · 第 {{ fact.step + 1 }} 步</button>
+          <button @click="reveal(fact.step)">来源 · 第 {{ fact.step + 1 }} 步</button>
         </div>
       </div>
       <details v-for="item in items" :key="item.step + item.label" class="extra" open>
@@ -141,7 +156,7 @@ async function openSource(commentId?: number, scope?: string) {
         <ChangelogEditor v-if="item.label === '发布说明草稿'" :key="task.id + item.step"
           :initial="String(task.events[item.step]?.payload.markdown ?? '')" />
         <pre tabindex="0">{{ item.text }}</pre>
-        <button @click="path?.locate(item.step)">定位第 {{ item.step + 1 }} 步</button>
+        <button @click="reveal(item.step)">定位第 {{ item.step + 1 }} 步</button>
       </details>
       <div v-if="notes.length" class="checks">
         <b>{{ task.status === 'running' ? '当前进度' : '待核对项' }}</b>

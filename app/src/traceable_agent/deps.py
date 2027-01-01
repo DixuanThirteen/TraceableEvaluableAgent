@@ -3,6 +3,8 @@
 import re
 from urllib.parse import quote
 
+from .catalog import QueryError
+
 FILES = {
     "package.json": ("npm", "package-lock.json"),
     "pyproject.toml": ("PyPI", "uv.lock"),
@@ -191,6 +193,68 @@ def bind(name, args, target, prompt, previous):
                 allowed.extend([data.get(key), data.get("overview", {}).get(key)])
         sha("sha", allowed)
     return {"repository": target["repository"], **args}
+
+
+def impact_tools(previous):
+    if not previous:
+        return {"list_release_changes"}
+    if previous[0].get("pulls") and not any("files" in p for p in previous):
+        return {"list_pr_files"}
+    if not any("changes" in p for p in previous):
+        return {"diff_lockfile"}
+    if not any("dependencies" in p for p in previous):
+        return {"inspect_dependencies"}
+    return {"check_vulnerabilities", "draft_changelog"}
+
+
+def validate_impact(batch, previous, target):
+    if len(batch) != 1:
+        raise QueryError("请逐步核对发布区间的依赖证据。")
+    name, args = next(iter(batch.values()))
+    if name == "inspect_dependencies":
+        diff = next(p for p in previous if "changes" in p)
+        if (
+            args["sha"] != target["sha"]
+            or args["manifest_path"] != diff["manifest_path"]
+        ):
+            raise QueryError("请使用比较过的清单和目标提交。")
+    if name == "check_vulnerabilities" and not any(
+        data.get("sha") == target["sha"]
+        and data.get("ecosystem") == args["ecosystem"]
+        and row["name"] == _name(args["ecosystem"], args["package_name"])
+        and row["version"]
+        and row["version"] == args.get("version")
+        for data in previous
+        for row in data.get("dependencies", [])
+    ):
+        raise QueryError("缺少该包在目标提交的锁定版本，未查询公告。")
+
+
+def impact_summary(previous):
+    if not previous:
+        raise QueryError("未取得发布区间证据。")
+    lines = [f"发布区间 · {previous[0]['source_url']}"]
+    files = next((p for p in previous if "files" in p), None)
+    if files:
+        lines.append(
+            f"仅 PR #{files['pr_number']} 的文件 · "
+            + "、".join(f["filename"] for f in files["files"])
+        )
+    else:
+        lines.append("未核实区间关联 PR 的文件。")
+    for p in previous:
+        if "changes" in p:
+            lines.append(f"{p['manifest_path']} · {p['status']}")
+            for change in p["changes"]:
+                before, after = change["before"], change["after"]
+                lines.append(
+                    f"{(after or before)['name']} · {(before or {}).get('version') or '无'} → {(after or {}).get('version') or '无'}"
+                )
+    if not any(p.get("dependencies") for p in previous):
+        lines.append("缺少可核实的锁文件或引入链。")
+    if not any("advisories" in p for p in previous):
+        lines.append("尚未核实公告。")
+    return summary("\n".join(lines), previous)
 
 
 def check_chain(previous, result):

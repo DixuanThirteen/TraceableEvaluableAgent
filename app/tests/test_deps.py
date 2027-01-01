@@ -78,6 +78,22 @@ def api(monkeypatch):
 
         def do_GET(self):
             parsed = urlsplit(self.path)
+            if "compare" in files:
+                if "/compare/" in parsed.path:
+                    return self.send(files["compare"])
+                if parsed.path.endswith("/pulls"):
+                    return self.send(files["pulls"])
+                if parsed.path.endswith("/pulls/42/files"):
+                    return self.send(
+                        [
+                            {
+                                "filename": MANIFEST,
+                                "status": "modified",
+                                "additions": 1,
+                                "deletions": 1,
+                            }
+                        ]
+                    )
             if parsed.path == f"/repos/{REPO}/pulls/42":
                 self.send(
                     {

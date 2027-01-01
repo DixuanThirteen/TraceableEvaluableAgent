@@ -1,5 +1,5 @@
 import { beforeEach, expect, it, vi } from 'vitest'
-import { useQueryHistory } from '../src/useQueryHistory'
+import { midnight, useQueryHistory } from '../src/useQueryHistory'
 import { useChats } from '../src/useChats'
 import { evidenceFor, taskState, type TaskSummary } from '../src/query'
 import { checksFor } from '../src/taskEvidence'
@@ -85,6 +85,48 @@ it('ignores late detail responses after returning to the list', async () => {
   expect(state.selected.value).toBeNull()
   expect(state.loading.value).toBe(false)
   expect(state.id.value).toBe('')
+})
+
+it('keeps only the latest archive page and distinct task ids with whole-range totals', async () => {
+  const state = useQueryHistory(true)
+  const late = Promise.withResolvers()
+  invoke.mockReturnValueOnce(late.promise)
+  const stale = state.load()
+  Object.assign(state.filters, { from: '2026-12-31', to: '2026-12-31', repository: 'demo/project' })
+  const totals = { page: 2, total: 56, succeeded: 28, dispatches: 119, known: 56 }
+  invoke.mockResolvedValueOnce({ ...totals, records: [summary, summary] })
+  await state.load('', 2)
+  late.resolve({ records: [], total: 0 })
+  await stale
+  expect(invoke.mock.calls[1][1].filters).toMatchObject({
+    page: 2, repository: 'demo/project', start: new Date(2026, 11, 31).getTime(), end: new Date(2027, 0, 1).getTime(),
+  })
+  expect(state.records.value).toEqual([summary])
+  expect(state.stats.value).toEqual(totals)
+  invoke.mockResolvedValueOnce({ ...summary, events: [] })
+  await state.load(summary.id)
+  state.back()
+  expect(state.stats.value.page).toBe(2)
+  invoke.mockResolvedValueOnce({ ...totals, total: 57, records: [{ ...summary, id: 'new' }] })
+  await state.load()
+  expect(state.stats.value.total).toBe(57)
+  expect(state.records.value[0].id).toBe('new')
+})
+
+it('discards a pending archive response on exit and rejects reversed dates locally', async () => {
+  const state = useQueryHistory(true)
+  const late = Promise.withResolvers()
+  invoke.mockReturnValueOnce(late.promise)
+  const stale = state.load()
+  state.back()
+  late.resolve({ records: [summary], total: 1 })
+  await stale
+  expect(state.records.value).toEqual([])
+  expect(midnight('')).toBeNull()
+  Object.assign(state.filters, { from: '2026-12-31', to: '2026-12-30' })
+  await state.load()
+  expect(state.error.value).toContain('开始日期')
+  expect(invoke).toHaveBeenCalledTimes(1)
 })
 
 it('can retry a missing detail and refresh an interrupted task', async () => {

@@ -3,6 +3,7 @@ import { computed, nextTick, reactive, useTemplateRef } from 'vue'
 import { ChevronRight, Route, SquareTerminal } from '@lucide/vue'
 import { duration, type Progress, type Task } from '../query'
 import { elapsedLabel, executionPath } from '../executionPath'
+import CopyText from './CopyText.vue'
 import ExecutionDetails from './ExecutionDetails.vue'
 
 const props = defineProps<{ steps?: Progress[]; task?: Task; target?: string }>()
@@ -33,7 +34,7 @@ defineExpose({ locate })
         <Route :size="14" />思考路径<ChevronRight :size="13" />
       </button>
       <button type="button" :aria-expanded="open.tools" :disabled="!!task && !hasTools" @click="open.tools = !open.tools">
-        <SquareTerminal :size="14" />工具调用 {{ path.calls }}<ChevronRight :size="13" />
+        <SquareTerminal :size="14" />工具调用 {{ task?.audit?.available ? task.audit.dispatches : path.calls }}<ChevronRight :size="13" />
       </button>
     </div>
     <ol ref="timeline" aria-label="按时间排列的步骤">
@@ -49,7 +50,10 @@ defineExpose({ locate })
             <span v-if="row.elapsed != null" class="time">{{ duration(row.elapsed) }}</span>
             <ChevronRight v-if="row.detail" :size="13" />
           </component>
-          <pre v-if="expanded.has(row.index)" tabindex="0">{{ JSON.stringify(row.detail, null, 2) }}</pre>
+          <template v-if="expanded.has(row.index) && row.detail">
+            <pre tabindex="0">{{ JSON.stringify(row.detail, null, 2) }}</pre>
+            <CopyText :text="JSON.stringify(row.detail, null, 2)" label="复制本地证据" />
+          </template>
         </li>
       </template>
     </ol>

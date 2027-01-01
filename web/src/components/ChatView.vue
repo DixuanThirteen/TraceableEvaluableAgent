@@ -115,6 +115,7 @@ function selectThinking(value: Thinking) {
 
 function handleEnter(event: KeyboardEvent) {
   // 中文输入法也用回车确认候选词，部分 WebView 此时只报告键码 229。
+  if (event.repeat) { event.preventDefault(); return }
   if (event.shiftKey || event.isComposing || event.keyCode === 229) return
   event.preventDefault()
   submit()
@@ -207,7 +208,7 @@ function handleEnter(event: KeyboardEvent) {
             <Plus :size="19" />
           </button>
           <span class="access" :title="chat.full ? '每项写入均需单独批准' : '仅可读取公开仓库，不允许外部写入'">{{ chat.full ? '完整' : '只读' }}</span>
-          <span class="keyboard-hint">Shift + Enter 换行</span>
+          <span class="keyboard-hint">{{ chat.withTools ? '查询仓库' : hasRecentEvidence(chat.turns) ? '基于证据追问' : '普通问答' }}</span>
           <ThinkingPicker v-if="model" :model="model" :value="chat.thinking ?? defaultThinking"
             :capabilities="capabilities" :generation="generation" :with-tools="chat.withTools"
             :disabled="chat.loading" @select="selectThinking" @configure="emit('configure')"

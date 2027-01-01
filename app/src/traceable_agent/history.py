@@ -290,7 +290,13 @@ class History:
                 self._db.execute("BEGIN IMMEDIATE")
                 duplicate = self._db.execute(
                     """SELECT 1 FROM events e JOIN tasks t ON t.id=e.task_id
-                       WHERE e.kind='write_dispatched' AND t.status='running'
+                       WHERE e.kind='write_dispatched' AND (
+                           t.status IN ('running','paused') OR
+                           EXISTS(SELECT 1 FROM receipt_holds WHERE task_id=t.id) OR
+                           EXISTS(SELECT 1 FROM events r WHERE r.task_id=t.id AND r.kind='evidence'
+                                  AND json_valid(r.payload)
+                                  AND json_extract(r.payload,'$.id')=json_extract(e.payload,'$.id')
+                                  AND json_extract(r.payload,'$.status')='succeeded'))
                          AND t.session_id=(SELECT session_id FROM tasks WHERE id=?)
                          AND json_valid(e.payload)
                          AND json_extract(e.payload,'$.name')='create_release'
@@ -407,6 +413,13 @@ class History:
         actions = [
             e["payload"] for e in task["events"] if e["kind"] == "write_dispatched"
         ]
+        # 发布和通知各有独立操作 ID。只补核缺失的那一条，事务中再次核验整条链。
+        completed = {
+            e["payload"].get("id")
+            for e in task["events"]
+            if e["kind"] == "evidence" and e["payload"].get("type") == "receipt"
+        }
+        actions = [a for a in actions if a.get("id") not in completed]
         if len(actions) != 1 or actions[0].get("name") not in (
             "send_message",
             "create_reminder",
@@ -488,6 +501,94 @@ class History:
                         ),
                     )
         return self.get(task_id)
+
+    def archive(self, filters):
+        """一个 SQLite 快照内筛选、汇总和翻页。列表不读取结果正文或外置证据。"""
+        from .audit import ordered
+
+        page = max(1, int(filters.get("page", 1)))
+        size = 50
+        keyword = filters.get("keyword", "").strip().casefold()
+        start, end = (filters.get(k) for k in ("start", "end"))
+        repository = filters.get("repository", "").strip().casefold()
+        rows = self._db.execute(
+            """SELECT t.id, repository, question, started_at, status, elapsed_ms,
+                      l.parent_id, e.execution, h.task_id IS NOT NULL AS needs_receipt,
+                      (SELECT count(*) FROM events WHERE task_id=t.id) AS stored,
+                      (SELECT kind FROM events WHERE task_id=t.id ORDER BY id DESC LIMIT 1) AS last_event,
+                      EXISTS(SELECT 1 FROM events WHERE task_id=t.id AND kind='tool_result') AS has_result
+               FROM tasks t JOIN sessions s ON s.id=t.session_id
+               LEFT JOIN model_executions e ON e.task_id=t.id
+               LEFT JOIN task_links l ON l.task_id=t.id
+               LEFT JOIN receipt_holds h ON h.task_id=t.id
+               WHERE (?='' OR t.status=?) AND (?=0 OR h.task_id IS NOT NULL)
+               ORDER BY t.started_at DESC, t.id DESC""",
+            (
+                filters.get("status", ""),
+                filters.get("status", ""),
+                bool(filters.get("receipt")),
+            ),
+        )
+        matches = []
+        known = dispatches = succeeded = 0
+        for row in rows:
+            if repository and row["repository"].casefold() != repository:
+                continue
+            if (
+                keyword
+                and keyword not in row["id"].casefold()
+                and keyword not in row["question"].casefold()
+            ):
+                continue
+            if start is not None or end is not None:
+                stamp = datetime.fromisoformat(row["started_at"]).timestamp() * 1000
+                if (start is not None and stamp < start) or (
+                    end is not None and stamp >= end
+                ):
+                    continue
+            data = dict(row)
+            execution = data.pop("execution")
+            stored = data.pop("stored")
+            data.update(detail="", execution=None)
+            item = _task(data)
+            succeeded += int(item["status"] == "succeeded")
+            matches.append(item)
+            try:
+                trace = json.loads(execution)["trace"]
+                if (
+                    trace.get("format") != 2
+                    or trace["task_id"] != item["id"]
+                    or trace["event_count"] != stored
+                ):
+                    continue
+                events = ordered(trace)
+                terminals = [e["status"] for e in events if e["kind"] == "terminal"]
+                if not events or (
+                    terminals != [item["status"]]
+                    and item["status"] not in ("paused", "running", "interrupted")
+                ):
+                    continue
+                ids = [
+                    e["attempt_id"]
+                    for e in events
+                    if e["kind"] in ("tool_request", "write_dispatched")
+                ]
+                if len(set(ids)) != len(ids):
+                    continue
+            except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
+                continue
+            known += 1
+            item["dispatches"] = len(ids)
+            dispatches += len(ids)
+        page = min(page, max(1, (len(matches) + size - 1) // size))
+        return {
+            "records": matches[(page - 1) * size : page * size],
+            "page": page,
+            "total": len(matches),
+            "succeeded": succeeded,
+            "known": known,
+            "dispatches": dispatches,
+        }
 
     def recent(self, limit: int = 20) -> list[dict]:
         rows = self._db.execute(_TASKS + " ORDER BY tasks.rowid DESC LIMIT ?", (limit,))
@@ -680,9 +781,15 @@ class History:
                 TypeError,
                 AttributeError,
                 RecursionError,
-            ):
+            ) as exc:
+                task.pop("resume", None)
+                task["invalidEvidence"] = True
                 task["audit"] = {
                     "available": False,
-                    "reason": "执行记录不完整，无法可靠复算",
+                    "reason": (
+                        str(exc)
+                        if type(exc) is ValueError
+                        else "执行记录不完整，无法可靠复算"
+                    ),
                 }
         return task

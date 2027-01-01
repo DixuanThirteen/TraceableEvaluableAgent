@@ -16,6 +16,7 @@ export interface Execution extends Generation {
 }
 
 export interface TaskSummary {
+  dispatches?: number
   id: string
   needs_receipt?: boolean
   parent_id?: string
@@ -37,8 +38,12 @@ export interface QueryEvent {
 }
 
 export interface Task extends TaskSummary {
+  trace?: { stop_reason?: string; format?: number; events: import('./trace').TraceEvent[]; head_sha?: string; selected_run?: number }
+  evidenceErrors?: { event: number; error: string }[]
   audit?: { available: false; reason: string } | {
     available: true
+    tool_ms?: number | null
+    backoff_ms?: number | null
     attempts: number | null
     remaining: number
     dispatches: number
@@ -50,6 +55,7 @@ export interface Task extends TaskSummary {
     active_ms: number | null
     wait_ms: number | null
     usage: {
+      details?: { cached?: number; reasoning?: number; estimate?: string; currency?: string; bill?: { amount: string; currency: string } }[]
       requests: number
       known: {total?: number}
       coverage: {total: [number, number] | null; cost: [number, number] | null}
