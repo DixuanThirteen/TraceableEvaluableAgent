@@ -139,7 +139,11 @@ details[open] summary svg { transform: rotate(90deg); }
 pre { background: var(--code-bg); padding: 16px; color: var(--code-text); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 350px; overflow: auto; }
 @media (max-width: 730px) {
   .desktop:not(.collapsed) .sidebar { border-right: 1px solid var(--border); }
-  .workspace-header { padding-inline: 12px; }
+  .workspace-header { padding-inline: 12px; gap: 8px; }
+  .workspace-header h1 { min-width: 0; }
+  .workspace-header button { flex-shrink: 0; }
+  dialog { overflow-wrap: anywhere; }
+  .result-heading { flex-wrap: wrap; }
   .tabs { gap: 12px; }
   .filter { min-width: 80px; }
   .file-row { grid-template-columns: minmax(0, 1fr) 62px; padding: 12px; }

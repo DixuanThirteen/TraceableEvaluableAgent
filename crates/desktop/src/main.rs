@@ -249,8 +249,10 @@ async fn tool_catalog(agent: State<'_, Agent>, full: bool) -> Result<Value, Stri
 }
 
 #[tauri::command]
-async fn query_history(agent: State<'_, Agent>) -> Result<Value, String> {
-    agent.read(json!({"action":"history"})).await
+async fn query_history(agent: State<'_, Agent>, filters: Option<Value>) -> Result<Value, String> {
+    agent
+        .read(json!({"action":"history", "filters":filters}))
+        .await
 }
 
 #[tauri::command]

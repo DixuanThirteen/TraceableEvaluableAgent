@@ -209,7 +209,11 @@ def _dispatch(history, request, started, stream):
     if action == "reconcile":
         return history.reconcile(request["id"])
     if action == "history":
-        return history.recent(50)
+        return (
+            history.archive(request["filters"])
+            if isinstance(request.get("filters"), dict)
+            else history.recent(50)
+        )
     if action == "show" and isinstance(request.get("id"), str):
         return history.get(request["id"])
     if action == "resume" and not isinstance(request.get("resume"), dict):

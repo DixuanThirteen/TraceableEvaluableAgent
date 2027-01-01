@@ -204,6 +204,11 @@ async def execute_write(
     }
     if notifying:
         preview = notifications.preview(run.history.path, tool, arguments)
+        if getattr(run, "retry_notice", False):
+            preview["reason"] = (
+                "上次投递明确失败。本次只重试通知，发布不会再次执行。\n"
+                + preview["reason"]
+            )
         audit.update(source_task=arguments["source_task"])
         if tool.name == "send_message":
             audit["message_digest"] = notifications.message_digest(arguments)
@@ -296,9 +301,7 @@ async def execute_write(
     run.record("evidence", result)
     if receipt["status"] == "failed":
         if notifying:
-            raise QueryError(
-                "通知未执行或投递失败，请核对重复提交、目标、时间和通知中心。"
-            )
+            raise notifications.DeliveryFailed(result)
         if publishing:
             raise QueryError(
                 receipt.get("reason") or "创建发布失败，请检查标签和写入权限。"

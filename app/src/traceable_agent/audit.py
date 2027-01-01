@@ -49,7 +49,9 @@ def ordered(trace):
             or terminal
             and e.get("node") != "reconcile"
         ):
-            raise ValueError("执行事件断链、错绑或终态冲突。")
+            raise ValueError(
+                f"执行事件断链、错绑或终态冲突。请检查第 {i} 项及其父节点。"
+            )
         seen.add(e["id"])
         if e["kind"] == "terminal":
             if terminal:
@@ -286,7 +288,11 @@ def report(task, rates=None):
         "known_tool_ms": union_ms(spans),
         "wall_ms": trace.get("wall_ms"),
         "active_ms": active,
-        "wait_ms": waited,
+        "wait_ms": (
+            None
+            if any(e["kind"] == "resumed" and "interval_ms" not in e for e in events)
+            else waited
+        ),
         "backoff_ms": (
             sum(e.get("backoff_ms", 0) for e in events)
             if sum("retry_of" in e and e["kind"] == "tool_request" for e in events)

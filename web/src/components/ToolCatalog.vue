@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, useTemplateRef } from 'vue'
+import { nextTick, ref, useTemplateRef } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { Files, GitPullRequest, History, LoaderCircle, MessageSquare, Wrench, X } from '@lucide/vue'
 import QueryHistory from './QueryHistory.vue'
@@ -20,6 +20,18 @@ const selected = ref('')
 const dialog = useTemplateRef('catalog')
 const trigger = useTemplateRef('trigger')
 const history = ref(false)
+const archiveButton = useTemplateRef('archiveButton')
+let openedFromArchive = false
+function openArchive() {
+  openedFromArchive = true
+  history.value = true
+  dialog.value?.showModal()
+  void nextTick(() => dialog.value?.querySelector<HTMLInputElement>('input[type=search]')?.focus())
+}
+function catalog() {
+  history.value = false
+  if (!modules.value.length) void open()
+}
 function changeMode(value: boolean) {
   if (full.value === value) return
   full.value = value
@@ -47,18 +59,20 @@ function close() {
   history.value = false
   // 关闭时立即归还焦点，延迟的 close 事件可能打断用户在聊天区的新操作。
   dialog.value?.close()
-  trigger.value?.focus()
+  ;(openedFromArchive ? archiveButton : trigger).value?.focus()
+  openedFromArchive = false
 }
 </script>
 
 <template>
+  <button ref="archiveButton" class="icon-button" title="本机查询记录" aria-label="本机查询记录" aria-haspopup="dialog" @click="openArchive"><History :size="17" /></button>
   <button ref="trigger" class="secondary trailing catalog-button" title="内置工具与查询记录" aria-label="内置工具与查询记录" aria-haspopup="dialog" @click="open()">
     <Wrench :size="15" /><span>内置工具</span>
   </button>
   <dialog ref="catalog" aria-label="内置工具" @cancel.prevent="close">
     <header>
       <div class="switcher" role="group" aria-label="内置工具和记录">
-        <button :aria-pressed="!history" @click="history = false"><Wrench :size="15" />工具清单</button>
+        <button :aria-pressed="!history" @click="catalog"><Wrench :size="15" />工具清单</button>
         <button :aria-pressed="history" @click="history = true"><History :size="15" />查询记录</button>
       </div>
       <button class="icon-button trailing" aria-label="关闭" @click="close"><X :size="18" /></button>
@@ -106,7 +120,7 @@ function close() {
 <style scoped>
 dialog { width: min(790px, 94vw); height: min(590px, 85dvh); border: 1px solid var(--border); padding: 20px 24px; border-radius: 16px; color: var(--text); background: var(--dialog); }
 dialog::backdrop { background: var(--scrim); }
-dialog[open] { display: flex; flex-direction: column; }
+dialog[open] { overflow: auto; display: flex; flex-direction: column; }
 .catalog-list { overflow-y: auto; overflow-wrap: anywhere; padding-right: 4px; }
 .catalog-list:focus-visible { outline-offset: -2px; }
 .switcher { display: flex; gap: 4px; background: var(--field); border-radius: 9px; padding: 3px; }
@@ -133,6 +147,10 @@ nav span { margin-left: 6px; }
   .catalog-button span { display: none; }
   header, .controls { flex-wrap: wrap; }
   dialog { padding: 14px; }
+}
+@media (max-height: 420px), (max-width: 480px) {
+  dialog { height: 96dvh; padding: 8px; width: 97vw; }
+  .switcher { flex-wrap: wrap; }
 }
 @media (max-width: 480px) {
   .switcher button { padding: 6px; }

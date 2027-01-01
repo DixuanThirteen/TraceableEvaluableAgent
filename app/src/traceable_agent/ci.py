@@ -442,6 +442,40 @@ def choices(data, prompt):
     ]
 
 
+def bind_summary(previous, arguments):
+    """只用结构化证据生成失败摘要。日志正文和模型建议不能设置投递参数。"""
+    data = next((p for p in reversed(previous) if p.get("jobs")), None)
+    if not data:
+        raise QueryError("尚未核实作业，未发送。")
+    run = data["run"]
+    log = next((p["log"] for p in reversed(previous) if "log" in p), None)
+    for p in previous:
+        if "commit" in p and p["commit"]["sha"] != run["sha"]:
+            raise QueryError("作业与提交不匹配，未发送。")
+    lines = [f"运行 {run['run_id']} · 尝试 {run['attempt']} · {run['sha']}"]
+    for job in data["jobs"]:
+        if job.get("conclusion") in ("failure", "timed_out"):
+            lines.append(f"失败作业 {job['job_id']} · {job['name']}")
+            for step in job["steps"]:
+                if step.get("conclusion") in ("failure", "timed_out"):
+                    lines.append(f"步骤 {step['number']} · {step['name']}")
+    if log:
+        if (
+            log["sha"] != run["sha"]
+            or log["run_id"] != run["run_id"]
+            or log["attempt"] != run["attempt"]
+        ):
+            raise QueryError("日志与运行不符，未发送。")
+        lines.append(
+            f"日志已核对 · 作业 {log['job_id']} 步骤 {log['step']}"
+            if log["status"] == "available"
+            else "日志不可用，仅依据作业、步骤及可用的检查注释。"
+        )
+    else:
+        lines.append("未读取日志，仅依据作业与步骤。")
+    arguments["content"] = "\n".join(lines)
+
+
 def facts(previous):
     return "".join(
         f"\n已核实运行 {p['run']['run_id']}，失败作业 {sum(j['conclusion']=='failure' for j in p['jobs'])} 个。"

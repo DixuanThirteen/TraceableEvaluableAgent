@@ -48,6 +48,14 @@ CREATE TABLE IF NOT EXISTS inbox(id TEXT PRIMARY KEY,body TEXT,received REAL);
 """
 
 
+class DeliveryFailed(QueryError):
+    """仅在服务已明确拒绝并且回执核验通过时允许重新申请审批。"""
+
+    def __init__(self, result):
+        super().__init__("通知未执行或投递失败，请核对重复提交、目标、时间和通知中心。")
+        self.result = result
+
+
 def requested(prompt):
     if not isinstance(prompt, str) or re.search(
         r"禁止|仅预览|只读|(?:勿|别|不|无需)(?:再|立即|自动|直接)?(?:要|用|必|能|准|允许|执行|发|提醒|通知|取消|创建)|如何|怎么|能否|模拟|演示|do not|don't|never (?:send|remind|cancel)",

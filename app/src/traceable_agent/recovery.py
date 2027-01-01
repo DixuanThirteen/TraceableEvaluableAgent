@@ -116,7 +116,8 @@ def needs_receipt(db, task_id):
                     return True
                 notifying = True
                 selected = payload.get("target")
-                continue
+                if not payload.get("release"):
+                    continue
             if payload.get("release") is True:
                 try:
                     selected = payload["target"]
@@ -157,7 +158,11 @@ def needs_receipt(db, task_id):
         name = payload.get("name")
         if "name" in payload and (not isinstance(name, str) or not name.strip()):
             return True
-        if notifying and name not in NOTIFY_NAMES:
+        if (
+            notifying
+            and name not in NOTIFY_NAMES
+            and not (publishing and name == "create_release")
+        ):
             return True
         if name in NOTIFY_NAMES:
             if (

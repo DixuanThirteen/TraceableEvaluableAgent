@@ -646,7 +646,16 @@ def repository_call(name, raw, target, prompt, previous):
     elif name == "get_issue" or name in TOOL_RESULTS:
         item = "issue" if name == "get_issue" else "pr"
         number = args[item + "_number"]
-        if kind == item:
+        if kind == "range" and name == "list_pr_files":
+            allowed = any(
+                row["number"] == number and row.get("merged_at")
+                for data in previous
+                if data.get("base_sha") == target["base_sha"]
+                and data.get("target_sha") == target["sha"]
+                and "markdown" not in data
+                for row in data.get("pulls", [])
+            )
+        elif kind == item:
             allowed = int(value) == number
         else:
             # 明确的类型不能互换。孤立的 #数字 才允许模型按语义选择。
